@@ -16,7 +16,7 @@ import httpx
 
 from .pose import SLAP, SNAP, WRIST, ShotAnalysis
 
-RUBRIC_VERSION = 3
+RUBRIC_VERSION = 4
 DEFAULT_MODEL = "gemini-3.8-flash"
 BASE = "https://generativelanguage.googleapis.com"
 
@@ -72,7 +72,7 @@ CATEGORIES = [
     ("puck_position", "Puck position & hands",
      "Puck placed well relative to the feet, hands spaced about a forearm apart, puck cupped and controlled before release."),
     ("stick_loading", "Stick loading & flex",
-     "Shaft is bent by pressure into the ice/puck (slap: backswing and strike just behind the puck; snap: partial load; wrist: blade drawn back and shaft bowed)."),
+     "Shaft is bent by pressure into the surface/puck (slap: backswing and strike just behind the puck; snap: partial load; wrist: blade drawn back and shaft bowed)."),
     ("rotation", "Hip & trunk rotation",
      "Power chain from legs through hips and shoulders; trunk rotates toward the target and keeps rotating after release."),
     ("release", "Release & wrist snap",
@@ -107,12 +107,30 @@ _GUIDANCE = {
            "puck rolls heel to toe along the curve, wrists snap, follow-through direction sets height and aim. Power comes mainly from legs and trunk, not arms.",
     SNAP: "SNAP SHOT: fastest release. Weight goes onto the leg nearest the blade, hands out in front, top hand pulls back and "
           "bottom hand pushes, puck close to the body, minimal wind-up. Power comes from sudden blade-puck contact with partial stick loading.",
-    SLAP: "SLAP SHOT: backswing, blade strikes the ice just behind the puck so the shaft flexes, weight shifts back to front, hips and "
+    SLAP: "SLAP SHOT: backswing, blade strikes the surface just behind the puck so the shaft flexes, weight shifts back to front, hips and "
           "torso rotate, puck is met near the front foot, full follow-through.",
 }
 
 
-def prompt(player: Player, shot_type: str, pose_context: str | None = None, clip_count: int = 0) -> str:
+#: Where the player shoots: the app's Surface enum. Most use is off-ice at home.
+SURFACES = {
+    "SYNTHETIC": "off-ice at home on synthetic ice tiles or a shooting pad, in shoes rather than skates",
+    "HARD_FLOOR": "off-ice at home on a concrete, wood or garage floor, in shoes rather than skates",
+    "ICE": "on real ice, in skates",
+}
+
+
+def setting_note(surface: str) -> str:
+    """What the AI is told about where the player shoots, so off-ice technique is judged as off-ice technique."""
+    if surface != "ICE":
+        return (f"SETTING: filmed {SURFACES[surface]}. Judge stance, balance and weight transfer for off-ice shooting: a player in "
+                "shoes plants and pushes off differently from one on skates, so don't mark them down for that. Drills must fit a "
+                "small home space such as a basement or garage with a net and a shooting surface.")
+    return f"SETTING: filmed {SURFACES[surface]}."
+
+
+def prompt(player: Player, shot_type: str, pose_context: str | None = None, clip_count: int = 0,
+           surface: str = "SYNTHETIC") -> str:
     age = dt.date.today().year - player.birthYear
     cats = "\n".join(f"- {k} ({label}): {criteria}" for k, label, criteria in CATEGORIES)
     measured = ""
@@ -133,6 +151,7 @@ def prompt(player: Player, shot_type: str, pose_context: str | None = None, clip
     return f"""You are an experienced youth and high-school hockey shooting coach reviewing a short video of one player.
 
 PLAYER: {player.name}, age about {age}, {player.heightCm} cm, {player.weightKg} kg, plays {player.position.lower()} at {level}, {player.yearsPlaying} years playing, shoots {player.shoots.lower()}{flex}.{goal}
+{setting_note(surface)}
 SHOT TYPE BEING EVALUATED: {shot_type}
 {_GUIDANCE[shot_type]}
 {measured}
@@ -142,7 +161,7 @@ TASK:
 {cats}
 3. Give each category a one-sentence note citing what you actually saw.
 4. List 2-3 strengths and 2-3 weaknesses (plain language, specific).
-5. Give exactly 3 prioritized recommendations (priority 1 = most important). Each has a short coaching cue, one concrete drill with reps/sets that can be done at home or on the ice, and categoryKey: the single category key above that the recommendation mainly addresses.
+5. Give exactly 3 prioritized recommendations (priority 1 = most important). Each has a short coaching cue, one concrete drill with reps/sets that can be done {"at home" if surface != "ICE" else "at home or on the ice"}, and categoryKey: the single category key above that the recommendation mainly addresses.
 6. Write a 2-sentence summary addressed to the parent/coach.
 
 RULES:
@@ -231,7 +250,8 @@ class Gemini:
         return bool(self.key)
 
     def analyze(self, video: str, player: Player, shot_type: str, pose_context: str | None, fps: int,
-                clips: list[tuple[int, int]], on_progress: Callable[[str], None] = lambda m: None) -> ShotAnalysis:
+                clips: list[tuple[int, int]], on_progress: Callable[[str], None] = lambda m: None,
+                surface: str = "SYNTHETIC") -> ShotAnalysis:
         if not self.key:
             raise AnalysisError("AI review isn't set up on this server: GEMINI_API_KEY is not set.")
         mime = mimetypes.guess_type(video)[0] or "video/mp4"
@@ -241,7 +261,7 @@ class Gemini:
             on_progress("Processing video…")
             uri = self._wait_active(name, uri, state)
             on_progress("Analyzing technique…")
-            return parse(self._generate(uri, mime, fps, clips, prompt(player, shot_type, pose_context, len(clips))))
+            return parse(self._generate(uri, mime, fps, clips, prompt(player, shot_type, pose_context, len(clips), surface)))
         finally:
             try:
                 self.client.delete(f"{BASE}/v1beta/{name}", headers=self._h())

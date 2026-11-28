@@ -17,6 +17,7 @@ from typing import Callable
 import cv2
 
 from . import audio, coach, fusion, pipeline, pose, posetrack
+from . import geometry as geo
 
 DATA_DIR = os.environ.get("SLAPSHOT_DATA_DIR", "/data")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
@@ -100,7 +101,8 @@ def _run(clip: str, body: Callable[[], dict]) -> dict:
 
 def run_technique(clip: str, opts: dict) -> dict:
     """
-    opts: player (the app's Player JSON), shot_type, mode ("ai" or "local"), ai_fps, ai_clip ("shots" or "whole").
+    opts: player (the app's Player JSON), shot_type, mode ("ai" or "local"), ai_fps, ai_clip ("shots" or "whole"),
+    surface (SYNTHETIC, HARD_FLOOR or ICE; off-ice is the default).
     Pose tracking failing is not fatal for AI review, which then runs without measured angles.
     """
     return _run(clip, lambda: _technique(clip, opts))
@@ -112,6 +114,7 @@ def _technique(clip: str, opts: dict) -> dict:
     if shot_type not in pose.SHOT_TYPES:
         raise ValueError("shot_type must be WRIST, SNAP or SLAP.")
     mode = opts.get("mode", "ai")
+    surface = opts.get("surface", "SYNTHETIC")
     notes: list[str] = []
 
     frames, aspect = None, 1.0
@@ -141,7 +144,7 @@ def _technique(clip: str, opts: dict) -> dict:
         analysis = gemini.analyze(
             clip, player, shot_type,
             pose.prompt_context(summary, shot_type) if summary else None,
-            int(opts.get("ai_fps", 4)), clips, _progress,
+            int(opts.get("ai_fps", 4)), clips, _progress, surface,
         )
         model = gemini.model
 
@@ -162,7 +165,7 @@ def _technique(clip: str, opts: dict) -> dict:
 
 def run_shooting(clip: str, opts: dict) -> dict:
     """
-    opts: distance_ft, camera_behind_ft, corners, fov_long_deg, focal_px, capture_fps, track_puck, annotate.
+    opts: distance_ft, camera_behind_ft, corners, fov_long_deg, focal_px, capture_fps, track_puck, annotate, net.
     Without fov_long_deg or focal_px the lens is unknown, so sound-timed speeds are preferred where there are any.
     """
     return _run(clip, lambda: _shooting(clip, opts))
@@ -196,6 +199,7 @@ def _shooting(clip: str, opts: dict) -> dict:
                 focal_px=opts.get("focal_px"),
                 capture_fps=opts.get("capture_fps"),
                 impacts_ms=[e.impactMs for e in heard.events if e.impactMs is not None] or None,
+                net=geo.Net(**opts["net"]) if opts.get("net") else geo.REGULATION,
             )
             notes += tracked["warnings"]
             if decoded is None:
@@ -209,7 +213,14 @@ def _shooting(clip: str, opts: dict) -> dict:
         except ValueError as e:
             notes.append(f"Puck tracking didn't run: {e} Showing what was heard instead.")
 
-    shots = fusion.merge(heard.events, tracked["shots"] if tracked else [], trust_tracked_speed=lens_known)
+    worked = bool(tracked and tracked.get("camera"))
+    shots, dropped = fusion.merge(
+        heard.events, tracked["shots"] if tracked else [], trust_tracked_speed=lens_known,
+        tracking_worked=worked, fps=(tracked or {}).get("video", {}).get("fps"),
+    )
+    if dropped:
+        notes.append(f"Left out {dropped} sound(s) or movement(s) that looked like shots but weren't confirmed by "
+                     "both the sound and the puck tracking.")
     if not shots:
         failed = next((n for n in notes if n.startswith("Puck tracking didn't run")), None)
         _fail(failed or (
@@ -218,6 +229,8 @@ def _shooting(clip: str, opts: dict) -> dict:
             "No shots were heard. Check the microphone isn't covered and the room is quiet, then try again."
         ))
     heard.notes = notes
+    if opts.get("net"):
+        heard.netWidthIn, heard.netHeightIn = opts["net"]["width_in"], opts["net"]["height_in"]
     heard.cameraToNetFt = (tracked.get("camera") or {}).get("distance_to_goal_line_ft") if tracked else None
     detector = "audio v1" + (f" + {tracked['version']}" if tracked else "")
     return {

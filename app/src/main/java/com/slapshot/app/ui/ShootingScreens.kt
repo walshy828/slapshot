@@ -69,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import com.slapshot.app.data.NetSize
 import com.slapshot.app.data.ShotRecord
 import com.slapshot.app.data.call
 import com.slapshot.app.data.decodePts
@@ -137,10 +138,15 @@ fun ShootingSetupScreen(prefs: Prefs, onRecord: () -> Unit, onSettings: () -> Un
         }
         SectionCard("Set up the camera") {
             listOf(
-                "Tripod 6-10 ft behind you, a little to the side away from your stick, at chest height. The phone must not move.",
-                "Whole net in frame, with the red posts and crossbar visible and not hidden behind you.",
-                "Quiet room: no music or TV. Leave about 2 seconds between shots.",
+                "Tripod behind you, or beside you if the room is tight, a little to the side away from your stick, at chest height. The phone must not move.",
+                "Whole net in frame and not hidden behind you. Red posts are found automatically; for other colours you'll drag the corners into place.",
+                "Light the room well. A black puck can't be seen against a black tarp or backstop: hang something light behind the net, or use a green or orange training puck.",
+                "Quiet room: no music or TV. Stickhandling between shots is fine. Leave about 2 seconds between shots.",
             ).forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Hint("Net: ${prefs.netSize.label}, ${prefs.surface.label.lowercase()}.", modifier = Modifier.weight(1f))
+                TextButton(onClick = onSettings) { Text("Change") }
+            }
         }
         SectionCard("Distances") {
             OutlinedTextField(
@@ -255,7 +261,7 @@ fun NetCalibrationScreen(
             }
             NetSearch.FOUND -> Text("Net found. Check the red box sits on the inside of the posts and crossbar, and nudge any corner that's off.")
             NetSearch.NOT_FOUND -> Text("Couldn't find the net automatically. Drag the four dots onto the inside corners of the opening.")
-            NetSearch.OFF -> Text("Drag the four dots onto the inside corners of the net opening: both posts at the crossbar and at the ice.")
+            NetSearch.OFF -> Text("Drag the four dots onto the inside corners of the net opening: both posts at the crossbar and at the floor.")
         }
         val s = still
         if (s == null) {
@@ -308,20 +314,21 @@ fun NetCalibrationScreen(
  * only heard have no position and are left off.
  */
 @Composable
-fun NetChart(shots: List<ShotRecord>, modifier: Modifier = Modifier) {
+fun NetChart(shots: List<ShotRecord>, modifier: Modifier = Modifier, net: NetSize = NetSize.REGULATION) {
     val grid = MaterialTheme.colorScheme.outlineVariant
     val ice = MaterialTheme.colorScheme.onSurfaceVariant
     val countColor = MaterialTheme.colorScheme.onSurfaceVariant
     val placed = shots.filter { it.netXIn != null && it.netYIn != null }
-    // Inches: 30 either side of the posts, 24 above the crossbar.
-    val minX = -30.0; val maxX = 102.0; val top = 72.0
+    // Room for misses: 30 in either side of a regulation net and 24 above it, scaled to this net.
+    val w = net.widthIn; val h = net.heightIn
+    val minX = -w * 5 / 12; val maxX = w * 17 / 12; val top = h * 1.5
     Canvas(modifier.fillMaxWidth().aspectRatio(((maxX - minX) / top).toFloat())) {
         fun x(inch: Double) = ((inch.coerceIn(minX + 2, maxX - 2) - minX) / (maxX - minX) * size.width).toFloat()
         fun y(up: Double) = (size.height - up.coerceIn(0.0, top - 2) / top * size.height * 0.94).toFloat() - size.height * 0.03f
         drawLine(ice, Offset(0f, y(0.0)), Offset(size.width, y(0.0)), strokeWidth = 1.dp.toPx())
         for (f in listOf(1.0 / 3, 2.0 / 3)) {
-            drawLine(grid, Offset(x(72 * f), y(0.0)), Offset(x(72 * f), y(48.0)), strokeWidth = 1.dp.toPx())
-            drawLine(grid, Offset(x(0.0), y(48 * f)), Offset(x(72.0), y(48 * f)), strokeWidth = 1.dp.toPx())
+            drawLine(grid, Offset(x(w * f), y(0.0)), Offset(x(w * f), y(h)), strokeWidth = 1.dp.toPx())
+            drawLine(grid, Offset(x(0.0), y(h * f)), Offset(x(w), y(h * f)), strokeWidth = 1.dp.toPx())
         }
         // Goals per zone, faint, behind the dots.
         val paint = android.graphics.Paint().apply {
@@ -330,16 +337,16 @@ fun NetChart(shots: List<ShotRecord>, modifier: Modifier = Modifier) {
         }
         for (col in 0..2) for (row in 0..2) {
             val n = placed.count { s ->
-                s.call == ShotCall.GOAL && (s.netXIn!! / 24).toInt().coerceIn(0, 2) == col && (s.netYIn!! / 16).toInt().coerceIn(0, 2) == row
+                s.call == ShotCall.GOAL && (s.netXIn!! / (w / 3)).toInt().coerceIn(0, 2) == col && (s.netYIn!! / (h / 3)).toInt().coerceIn(0, 2) == row
             }
-            if (n > 0) drawContext.canvas.nativeCanvas.drawText("$n", x(col * 24 + 12.0), y(48 - (row * 16 + 8.0)) + paint.textSize / 3, paint)
+            if (n > 0) drawContext.canvas.nativeCanvas.drawText("$n", x((col + 0.5) * w / 3), y(h - (row + 0.5) * h / 3) + paint.textSize / 3, paint)
         }
         val frame = Path().apply {
-            moveTo(x(0.0), y(0.0)); lineTo(x(0.0), y(48.0)); lineTo(x(72.0), y(48.0)); lineTo(x(72.0), y(0.0))
+            moveTo(x(0.0), y(0.0)); lineTo(x(0.0), y(h)); lineTo(x(w), y(h)); lineTo(x(w), y(0.0))
         }
         drawPath(frame, NetRed, style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
         placed.forEach { s ->
-            val at = Offset(x(s.netXIn!!), y(48 - s.netYIn!!))
+            val at = Offset(x(s.netXIn!!), y(h - s.netYIn!!))
             val color = callColor(s.call)
             if (s.closeCall) {
                 drawCircle(color, 6.dp.toPx(), at, style = Stroke(width = 2.dp.toPx()))
@@ -456,7 +463,7 @@ fun ShootingResultScreen(id: Long, repo: Repository, onBack: () -> Unit, onDelet
 
         if (l.shots.any { it.netXIn != null }) {
             SectionCard("Where the shots went") {
-                NetChart(l.shots)
+                NetChart(l.shots, net = NetSize(r.netWidthIn, r.netHeightIn, NetSize.REGULATION.postIn))
                 NetChartLegend()
                 Hint("Seen from the shooter's side. Numbers count the goals in each third of the net.")
             }

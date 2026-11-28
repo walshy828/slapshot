@@ -18,6 +18,36 @@ enum class AiClip(val label: String, val detail: String) {
     FULL("Full clip", "Sends the whole recording. Use if shots are being missed."),
 }
 
+/** Where the player shoots. Most use is off-ice at home, which changes how technique should be judged. */
+enum class Surface(val label: String, val setting: String) {
+    SYNTHETIC("Synthetic ice or shooting pad", "off-ice at home on synthetic ice tiles or a shooting pad, in shoes rather than skates"),
+    HARD_FLOOR("Concrete, wood or garage floor", "off-ice at home on a concrete, wood or garage floor, in shoes rather than skates"),
+    ICE("Real ice", "on real ice, in skates"),
+    ;
+
+    val offIce get() = this != ICE
+}
+
+/** Goal opening and post thickness, in inches. Home nets vary, and every distance and speed is scaled from this. */
+data class NetSize(val widthIn: Double, val heightIn: Double, val postIn: Double) {
+    val valid get() = widthIn in 24.0..96.0 && heightIn in 18.0..72.0 && postIn in 0.25..4.0
+    val label get() = "${fmt(widthIn)} × ${fmt(heightIn)} in"
+
+    companion object {
+        val REGULATION = NetSize(72.0, 48.0, 2.375)
+
+        /** Common sizes; anything else can be entered by hand. */
+        val PRESETS = listOf(
+            "Regulation" to REGULATION,
+            "60 × 48" to NetSize(60.0, 48.0, 2.0),
+            "54 × 44" to NetSize(54.0, 44.0, 1.5),
+            "Mini 36 × 24" to NetSize(36.0, 24.0, 1.0),
+        )
+
+        private fun fmt(v: Double) = if (v % 1.0 == 0.0) v.toInt().toString() else "%.1f".format(v)
+    }
+}
+
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("slapshot", Context.MODE_PRIVATE)
 
@@ -79,6 +109,17 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putString("visionKey", v.trim()).apply()
 
     val trackingOn: Boolean get() = visionUrl.isNotBlank()
+
+    var surface: Surface
+        get() = enumOr(sp.getString("surface", null), Surface.SYNTHETIC)
+        set(v) = sp.edit().putString("surface", v.name).apply()
+
+    var netSize: NetSize
+        get() = NetSize(
+            sp.getFloat("netWidthIn", 72f).toDouble(), sp.getFloat("netHeightIn", 48f).toDouble(), sp.getFloat("netPostIn", 2.375f).toDouble(),
+        ).takeIf { it.valid } ?: NetSize.REGULATION
+        set(v) = sp.edit().putFloat("netWidthIn", v.widthIn.toFloat()).putFloat("netHeightIn", v.heightIn.toFloat())
+            .putFloat("netPostIn", v.postIn.toFloat()).apply()
 
     var lastNetCorners: String?
         get() = sp.getString("netCorners", null)

@@ -21,6 +21,8 @@ data class Onset(
     val ringMs: Double,
     val toneHz: Double,
     val isRing: Boolean,
+    /** Part of a steady run of similar taps: stickhandling, which is loud on tiles and hard floors. */
+    val isHandling: Boolean = false,
 )
 
 @Serializable
@@ -48,6 +50,9 @@ data class ShootingResult(
     val notes: List<String> = emptyList(),
     /** Camera to goal line, measured from the net's known size when the puck was tracked. */
     val cameraToNetFt: Double? = null,
+    /** The net this session was shot at, for drawing it; sessions from before this was saved used regulation. */
+    val netWidthIn: Double = 72.0,
+    val netHeightIn: Double = 48.0,
 ) {
     val posts get() = events.count { it.outcome == ShotOutcome.POST }
     val impacts get() = events.count { it.impactMs != null }
@@ -73,6 +78,14 @@ data class AudioTuning(
     val maxMph: Double = 120.0,
     /** After an impact, ignore the puck dropping or rattling for this long. */
     val settleMs: Double = 700.0,
+    /**
+     * Stickhandling: at least this many taps in a row, each gap within [handlingGapMs] and within [handlingGapRatio]
+     * of the others, all within [handlingSpreadDb] of each other. A shot breaks the run by being louder or off the beat.
+     */
+    val handlingMinTaps: Int = 4,
+    val handlingGapMs: ClosedFloatingPointRange<Double> = 80.0..500.0,
+    val handlingGapRatio: Double = 1.6,
+    val handlingSpreadDb: Double = 6.0,
 )
 
 object AudioAnalyzer {
@@ -89,7 +102,7 @@ object AudioAnalyzer {
         geometry: ShotGeometry,
         tuning: AudioTuning = AudioTuning(),
     ): ShootingResult {
-        val onsets = detectOnsets(samples, sampleRate, startOffsetMs, tuning)
+        val onsets = markHandling(detectOnsets(samples, sampleRate, startOffsetMs, tuning), tuning)
         return ShootingResult(pairShots(onsets, geometry, tuning), onsets, envelope(samples, sampleRate, startOffsetMs))
     }
 
@@ -179,8 +192,26 @@ object AudioAnalyzer {
         )
     }
 
+    /** Flags runs of evenly spaced, equally loud taps as stickhandling so they aren't taken for shots. */
+    fun markHandling(onsets: List<Onset>, t: AudioTuning = AudioTuning()): List<Onset> {
+        val sorted = onsets.sortedBy { it.timeMs }
+        val flag = BooleanArray(sorted.size)
+        val n = t.handlingMinTaps
+        for (i in 0..sorted.size - n) {
+            val run = sorted.subList(i, i + n)
+            if (run.any { it.isRing }) continue
+            val gaps = run.zipWithNext { a, b -> b.timeMs - a.timeMs }
+            val lo = gaps.min()
+            val hi = gaps.max()
+            if (lo < t.handlingGapMs.start || hi > t.handlingGapMs.endInclusive || hi / lo > t.handlingGapRatio) continue
+            if (run.maxOf { it.peakDb } - run.minOf { it.peakDb } > t.handlingSpreadDb) continue
+            for (k in i until i + n) flag[k] = true
+        }
+        return sorted.mapIndexed { i, o -> if (flag[i]) o.copy(isHandling = true) else o }
+    }
+
     /**
-     * Groups sounds into shots. A release is followed by an impact after a delay that fits a puck between
+     * Groups sounds into shots. Stickhandling taps are left out. A release is followed by an impact after a delay that fits a puck between
      * [AudioTuning.minMph] and [AudioTuning.maxMph] over the shooting distance. The impact sound travels the shooting
      * distance further back to the phone than the release sound, so that time is taken off the flight.
      */
@@ -188,7 +219,7 @@ object AudioAnalyzer {
         val soundExtraMs = g.distanceM / SPEED_OF_SOUND * 1000
         val minGap = g.distanceM / (t.maxMph / MPS_TO_MPH) * 1000 + soundExtraMs
         val maxGap = g.distanceM / (t.minMph / MPS_TO_MPH) * 1000 + soundExtraMs
-        val sorted = onsets.sortedBy { it.timeMs }
+        val sorted = onsets.filter { !it.isHandling }.sortedBy { it.timeMs }
         val events = mutableListOf<ShotEvent>()
         var i = 0
         fun add(release: Double?, impact: Onset?) {

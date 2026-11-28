@@ -28,7 +28,7 @@ def _r(x: float, n: int = 1):
     return None if x is None or not math.isfinite(x) else round(float(x), n)
 
 
-def locate_net(path: str, corners_norm: np.ndarray | None = None) -> dict:
+def locate_net(path: str, corners_norm: np.ndarray | None = None, net: geo.Net = geo.REGULATION) -> dict:
     """Net corners for a clip: the caller's if given, otherwise detected from the background."""
     frames, meta = sample_frames(path)
     background = np.median(np.stack(frames), axis=0).astype(np.uint8)
@@ -37,7 +37,7 @@ def locate_net(path: str, corners_norm: np.ndarray | None = None) -> dict:
         corners = corners_norm * np.array([w, h])
         source, conf = "provided", 1.0
     else:
-        det = detect_net(background)
+        det = detect_net(background, net)
         if det is None:
             return {"found": False, "meta": meta, "background": background}
         corners, source, conf = det.corners_px, "detected", det.confidence
@@ -66,10 +66,16 @@ def _use_impact_sound(t: Track, cam: geo.Camera, heard_s: list[float], first_tau
     delay = float(np.linalg.norm(cam.position - cross)) / geo.SPEED_OF_SOUND  # sound travelling back to the phone
     at_plane = [h - delay - t.t_ref for h in heard_s]
     best = min(at_plane, key=lambda x: abs(x - d.plane_tau))
-    if abs(best - d.plane_tau) > 0.12:
+    off = abs(best - d.plane_tau)
+    if off > 0.35:
         return False
     tau = t.frames / t.extras["fps"] - t.t_ref
-    t.q, t.cov, t.rms_px = geo.refine(t.model, cam, t.q, tau, t.uv, plane_tau=best)
+    q, cov, rms = geo.refine(t.model, cam, t.q, tau, t.uv, plane_tau=best)
+    # Further off, the sighting-only fit may have locked onto the wrong depth (slower, higher and further away
+    # looks almost the same to one camera). Take the sound's timing only if the path still fits the sightings.
+    if off > 0.12 and rms > max(1.5 * t.rms_px, t.rms_px + 1.0):
+        return False
+    t.q, t.cov, t.rms_px = q, cov, rms
     return True
 
 
@@ -86,7 +92,7 @@ def _shot(index: int, t: Track, cam: geo.Camera, heard_s: list[float] | None = N
     if any(vague) or not all(math.isfinite(v) for v in sig.values()):
         return None
     up = max(d.net_up_in, 0.0)
-    call = geo.classify(d.net_x_in, up)
+    call = geo.classify(d.net_x_in, up, cam.net)
     size = np.array([cam.width, cam.height])
 
     # Path to draw: from the release point to the goal plane.
@@ -114,14 +120,14 @@ def _shot(index: int, t: Track, cam: geo.Camera, heard_s: list[float] | None = N
         "timed_by_sound": timed_by_sound,
         # Same convention as the app's NetModel.netInches: from the left post, down from the crossbar.
         "net_x_in": _r(d.net_x_in),
-        "net_y_in": _r(geo.NET_H_IN - up),
+        "net_y_in": _r(cam.net.height_in - up),
         "net_sigma_in": _r(spread),
         "speed_mph": _r(d.speed_mps * geo.MPS_TO_MPH),
         "speed_sigma_mph": _r(sig["speed_mps"] * geo.MPS_TO_MPH),
         "elevation_deg": _r(d.elevation_deg),
         "azimuth_deg": _r(d.azimuth_deg),
         "release_distance_ft": _r(d.release_xyz[2] / geo.FT),
-        "release_lateral_ft": _r((d.release_xyz[0] - geo.NET_W / 2) / geo.FT),
+        "release_lateral_ft": _r((d.release_xyz[0] - cam.net.W / 2) / geo.FT),
         "frames_seen": int(t.score),
         "fit_rms_px": _r(t.rms_px, 2),
         "confidence": _r(max(0.0, min(1.0, conf)), 2),
@@ -139,21 +145,25 @@ def analyze(
     capture_fps: float | None = None,
     windows_ms: list[tuple[float, float]] | None = None,
     impacts_ms: list[float] | None = None,
+    net: geo.Net = geo.REGULATION,
 ) -> tuple[dict, np.ndarray]:
     """Full analysis. Returns the JSON-ready result and the background frame for drawing on.
 
     `capture_fps` overrides the file's frame rate for slow-motion files that were recorded fast but saved slow.
     `windows_ms` limits the puck search to those time ranges (for example around shots the app heard).
+    `net` is the goal's size; a wrong size scales every distance and speed.
     `impacts_ms` are the times impact sounds were heard at the phone, on the video timeline. Each one that lines up
     with a tracked puck fixes when that puck reached the goal plane, which sharpens placement and speed.
     """
-    net = locate_net(path, parse_corners(corners))
+    goal = net
+    net = locate_net(path, parse_corners(corners), goal)
     meta = net["meta"]
     fps = float(capture_fps or meta["fps"])
     result: dict = {
         "version": VERSION,
         "video": {"width": meta["width"], "height": meta["height"], "fps": _r(fps, 2), "frames": meta["frames"]},
         "net": net_json(net),
+        "net_size": goal.to_json(),
         "camera": None,
         "shots": [],
         "warnings": [],
@@ -165,7 +175,7 @@ def analyze(
         return result, net["background"]
 
     w, h = meta["width"], meta["height"]
-    cam = geo.solve_camera(net["corners_px"], geo.intrinsics(w, h, fov_long_deg, focal_px), w, h)
+    cam = geo.solve_camera(net["corners_px"], geo.intrinsics(w, h, fov_long_deg, focal_px), w, h, goal)
     if cam is None:
         result["warnings"].append("Those net corners don't form a usable goal shape.")
         return result, net["background"]
@@ -173,7 +183,7 @@ def analyze(
     result["camera"] = {
         "distance_to_goal_line_ft": _r(pos[2] / geo.FT),
         "height_ft": _r(pos[1] / geo.FT),
-        "lateral_ft": _r((pos[0] - geo.NET_W / 2) / geo.FT),
+        "lateral_ft": _r((pos[0] - goal.W / 2) / geo.FT),
         "focal_px": _r(cam.K[0, 0], 0),
         "corner_fit_px": _r(cam.reproj_px, 2),
     }

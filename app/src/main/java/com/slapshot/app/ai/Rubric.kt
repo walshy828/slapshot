@@ -2,6 +2,7 @@ package com.slapshot.app.ai
 
 import com.slapshot.app.data.Player
 import com.slapshot.app.data.ShotType
+import com.slapshot.app.data.Surface
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,7 +13,7 @@ import kotlinx.serialization.json.putJsonObject
 
 /** Scoring rubric and prompt. Bump [VERSION] whenever categories, weights or prompt wording change. */
 object Rubric {
-    const val VERSION = 3
+    const val VERSION = 4
 
     data class Category(val key: String, val label: String, val criteria: String)
 
@@ -31,7 +32,7 @@ object Rubric {
         ),
         Category(
             "stick_loading", "Stick loading & flex",
-            "Shaft is bent by pressure into the ice/puck (slap: backswing and strike just behind the puck; snap: partial load; wrist: blade drawn back and shaft bowed).",
+            "Shaft is bent by pressure into the surface/puck (slap: backswing and strike just behind the puck; snap: partial load; wrist: blade drawn back and shaft bowed).",
         ),
         Category(
             "rotation", "Hip & trunk rotation",
@@ -85,11 +86,20 @@ object Rubric {
             "SNAP SHOT: fastest release. Weight goes onto the leg nearest the blade, hands out in front, top hand pulls back and " +
                 "bottom hand pushes, puck close to the body, minimal wind-up. Power comes from sudden blade-puck contact with partial stick loading."
         ShotType.SLAP ->
-            "SLAP SHOT: backswing, blade strikes the ice just behind the puck so the shaft flexes, weight shifts back to front, hips and " +
+            "SLAP SHOT: backswing, blade strikes the surface just behind the puck so the shaft flexes, weight shifts back to front, hips and " +
                 "torso rotate, puck is met near the front foot, full follow-through."
     }
 
-    fun prompt(player: Player, type: ShotType, poseContext: String? = null, clipCount: Int = 0): String {
+    /** What the AI is told about where the player shoots, so off-ice technique is judged as off-ice technique. */
+    fun settingNote(surface: Surface): String = if (surface.offIce) {
+        "SETTING: filmed ${surface.setting}. Judge stance, balance and weight transfer for off-ice shooting: a player in " +
+            "shoes plants and pushes off differently from one on skates, so don't mark them down for that. Drills must fit a " +
+            "small home space such as a basement or garage with a net and a shooting surface."
+    } else {
+        "SETTING: filmed ${surface.setting}."
+    }
+
+    fun prompt(player: Player, type: ShotType, poseContext: String? = null, clipCount: Int = 0, surface: Surface = Surface.SYNTHETIC): String {
         val age = java.time.Year.now().value - player.birthYear
         val cats = categories.joinToString("\n") { "- ${it.key} (${it.label}): ${it.criteria}" }
         val measured = poseContext?.let {
@@ -101,6 +111,7 @@ object Rubric {
 You are an experienced youth and high-school hockey shooting coach reviewing a short video of one player.
 
 PLAYER: ${player.name}, age about $age, ${player.heightCm} cm, ${player.weightKg} kg, plays ${player.position.name.lowercase()} at ${player.level.label}, ${player.yearsPlaying} years playing, shoots ${player.shoots.name.lowercase()}${player.stickFlex?.let { ", stick flex $it" } ?: ""}.${if (player.goal.isNotBlank()) " Player goal: ${player.goal}." else ""}
+${settingNote(surface)}
 SHOT TYPE BEING EVALUATED: ${type.name}
 ${typeGuidance(type)}
 $measured
@@ -110,7 +121,7 @@ ${if (clipCount > 0) "1. The video is sent as $clipCount short clip(s), one arou
 $cats
 3. Give each category a one-sentence note citing what you actually saw.
 4. List 2-3 strengths and 2-3 weaknesses (plain language, specific).
-5. Give exactly 3 prioritized recommendations (priority 1 = most important). Each has a short coaching cue, one concrete drill with reps/sets that can be done at home or on the ice, and categoryKey: the single category key above that the recommendation mainly addresses.
+5. Give exactly 3 prioritized recommendations (priority 1 = most important). Each has a short coaching cue, one concrete drill with reps/sets that can be done ${if (surface.offIce) "at home" else "at home or on the ice"}, and categoryKey: the single category key above that the recommendation mainly addresses.
 6. Write a 2-sentence summary addressed to the parent/coach.
 
 RULES:

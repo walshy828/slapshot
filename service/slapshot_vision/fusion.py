@@ -5,6 +5,8 @@ from .audio import ShotEvent
 
 #: A heard shot and a tracked shot this close together in time are the same shot.
 MATCH_MS = 300.0
+#: A track seen for less than this, with no sound to back it up, is more likely a stick or a body than a puck.
+SILENT_MIN_SEEN_S = 0.1
 CALLS = ("GOAL", "POST", "CROSSBAR", "MISS", "UNKNOWN")
 
 
@@ -17,14 +19,21 @@ def _gap(a: ShotEvent, v: dict) -> float:
     return min(gaps) if gaps else float("inf")
 
 
-def merge(audio: list[ShotEvent], vision: list[dict], trust_tracked_speed: bool) -> list[dict]:
+def merge(audio: list[ShotEvent], vision: list[dict], trust_tracked_speed: bool, tracking_worked: bool = False,
+          fps: float | None = None) -> tuple[list[dict], int]:
     """
     Pairs each tracked puck with the sound of the same shot. Tracking decides where the puck went; the sound adds
-    the ring of a post and a second speed measurement. Shots that were only heard are kept as UNKNOWN (or POST
-    when they rang). trust_tracked_speed is False when the lens is unknown, where the sound-timed speed wins.
+    the ring of a post and a second speed measurement. trust_tracked_speed is False when the lens is unknown, where
+    the sound-timed speed wins.
+
+    Shots that were only heard are kept as UNKNOWN (or POST when they rang), unless tracking_worked (the net was
+    found and the camera solved): then a heard shot tracking never saw is more likely a stray sound, and only posts
+    are kept. When sound was heard at all, a track seen only briefly with no sound of its own is dropped too.
+    Returns the shots and how many were left out.
     """
     used = [False] * len(audio)
     out: list[dict] = []
+    dropped = 0
     for v in vision:
         vt = v.get("impact_ms") if v.get("impact_ms") is not None else v.get("release_ms")
         free = [i for i in range(len(audio)) if not used[i]]
@@ -33,6 +42,9 @@ def merge(audio: list[ShotEvent], vision: list[dict], trust_tracked_speed: bool)
         if best is not None and vt is not None and _gap(audio[best], v) <= MATCH_MS:
             used[best] = True
             a = audio[best]
+        if a is None and audio and fps and v.get("frames_seen", 1_000) < SILENT_MIN_SEEN_S * fps:
+            dropped += 1
+            continue
         rang = a is not None and a.outcome == "POST"
         call = v.get("outcome") if v.get("outcome") in CALLS else "UNKNOWN"
         # Tracking couldn't separate "just in" from "off the iron", and the iron was heard.
@@ -62,6 +74,9 @@ def merge(audio: list[ShotEvent], vision: list[dict], trust_tracked_speed: bool)
         if used[i]:
             continue
         rang = a.outcome == "POST"
+        if tracking_worked and not rang:
+            dropped += 1
+            continue
         out.append({
             "releaseMs": a.releaseMs, "impactMs": a.impactMs, "call": "POST" if rang else "UNKNOWN",
             "zone": None, "miss": None, "netXIn": None, "netYIn": None, "netSigmaIn": None,
@@ -74,4 +89,4 @@ def merge(audio: list[ShotEvent], vision: list[dict], trust_tracked_speed: bool)
         return s["releaseMs"] if s["releaseMs"] is not None else (s["impactMs"] if s["impactMs"] is not None else 0.0)
 
     out.sort(key=key)
-    return [{"number": i + 1, **s} for i, s in enumerate(out)]
+    return [{"number": i + 1, **s} for i, s in enumerate(out)], dropped

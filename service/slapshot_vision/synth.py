@@ -64,20 +64,28 @@ def render(
     exposure: float = 1 / 1000,
     seed: int = 1,
     shooter: bool = True,
+    net: geo.Net = geo.REGULATION,
+    backdrop: tuple[int, int, int] = (150, 140, 130),
+    floor: tuple[int, int, int] = (235, 232, 228),
+    puck: tuple[int, int, int] = (20, 20, 20),
+    flicker: float = 0.0,
 ) -> None:
+    """`backdrop` and `floor` are BGR colours above and below the horizon (rink boards and ice by default; a
+    basement is a dark tarp over tiles). `flicker` is the depth of the moving light bands that mains-powered lights
+    cause at high frame rates, as a fraction of brightness."""
     rng = np.random.default_rng(seed)
     w, h = cam.width, cam.height
     duration = duration or (max(s.t_release for s in shots) + 1.2)
 
     # Static scene: boards above, ice below, with fixed texture.
     base = np.zeros((h, w, 3), np.uint8)
-    horizon = int(cam.project(np.array([[geo.NET_W / 2, 0.0, -3.0]]))[0, 1])
-    base[:horizon] = (150, 140, 130)
-    base[horizon:] = (235, 232, 228)
+    horizon = int(cam.project(np.array([[net.W / 2, 0.0, -3.0]]))[0, 1])
+    base[:horizon] = backdrop
+    base[horizon:] = floor
     base = np.clip(base.astype(np.int16) + rng.integers(-6, 7, (h, w, 1)), 0, 255).astype(np.uint8)
     red = (40, 40, 205)
-    post = 2 * geo.POST_R
-    c = geo.CENTERLINE_3D
+    post = net.post_in * geo.IN
+    c = net.centerline_3d
     for a, b in ((c[3], c[0]), (c[0], c[1]), (c[1], c[2])):
         _line3d(base, cam, a, b, red, post)
     # Base frame running back from the posts, as on a real net.
@@ -120,7 +128,7 @@ def render(
             dt = t - s.t_release
             # After the goal plane the puck carries on until the netting or the boards stop it.
             stop = T + (0.6 if model == "air" else 0.8) / max(1e-6, abs(geo.velocity(model, q, T)[2]))
-            call = geo.classify(s.target_x_in, 0.5 if s.on_ice else s.target_up_in)
+            call = geo.classify(s.target_x_in, 0.5 if s.on_ice else s.target_up_in, net)
             if call["outcome"] == "MISS":
                 stop = T + 2.5 / abs(geo.velocity(model, q, T)[2])
             elif call["outcome"] != "GOAL":
@@ -136,10 +144,14 @@ def render(
             d = float(cam.puck_px(pts[-1:])[0])
             ax = (max(1, int(round(d / 2))), max(1, int(round(d / 4))))
             for p in uv:
-                cv2.ellipse(img, tuple(p.round().astype(int)), ax, 0, 0, 360, (20, 20, 20), -1, cv2.LINE_AA)
+                cv2.ellipse(img, tuple(p.round().astype(int)), ax, 0, 0, 360, puck, -1, cv2.LINE_AA)
 
-        noise = rng.normal(0, 2.0, (h, w, 1))
-        writer.write(np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8))
+        out = img.astype(np.float32) + rng.normal(0, 2.0, (h, w, 1))
+        if flicker:
+            # Rolling-shutter bands from 120 Hz lighting, drifting a little each frame.
+            rows = np.arange(h, dtype=np.float32)[:, None, None]
+            out *= 1.0 + flicker * np.sin(2 * np.pi * (rows / (h / 1.5) + 0.37 * i))
+        writer.write(np.clip(out, 0, 255).astype(np.uint8))
     writer.release()
 
 

@@ -27,13 +27,54 @@ PUCK_R_IN = 1.5
 PUCK_D = 3.0 * IN
 PUCK_HALF_THICK = 0.5 * IN
 
-# Corner order everywhere: top-left, top-right, bottom-right, bottom-left (matches the app's NetCorners).
-OPENING_3D = np.array([[0, NET_H, 0], [NET_W, NET_H, 0], [NET_W, 0, 0], [0, 0, 0]], dtype=np.float64)
-# Centre lines of the posts and crossbar, which is what colour detection finds.
-CENTERLINE_3D = np.array(
-    [[-POST_R, NET_H + POST_R, 0], [NET_W + POST_R, NET_H + POST_R, 0], [NET_W + POST_R, 0, 0], [-POST_R, 0, 0]],
-    dtype=np.float64,
-)
+
+
+@dataclass(frozen=True)
+class Net:
+    """Goal size. Home nets vary a lot, and the opening's size is what scales every distance and speed."""
+
+    width_in: float = NET_W_IN
+    height_in: float = NET_H_IN
+    post_in: float = 2.375  # outside diameter of the posts and crossbar
+
+    @staticmethod
+    def parse(width_in: float | None, height_in: float | None, post_in: float | None) -> "Net":
+        net = Net(width_in or NET_W_IN, height_in or NET_H_IN, post_in or 2.375)
+        if not (24 <= net.width_in <= 96 and 18 <= net.height_in <= 72 and 0.25 <= net.post_in <= 4):
+            raise ValueError("Net size must be 24-96 in wide, 18-72 in high, with 0.25-4 in posts.")
+        return net
+
+    @property
+    def W(self) -> float:
+        return self.width_in * IN
+
+    @property
+    def H(self) -> float:
+        return self.height_in * IN
+
+    @property
+    def post_r_in(self) -> float:
+        return self.post_in / 2
+
+    @property
+    def opening_3d(self) -> np.ndarray:
+        """Inside corners of the opening. Corner order everywhere: TL, TR, BR, BL (matches the app's NetCorners)."""
+        W, H = self.W, self.H
+        return np.array([[0, H, 0], [W, H, 0], [W, 0, 0], [0, 0, 0]], dtype=np.float64)
+
+    @property
+    def centerline_3d(self) -> np.ndarray:
+        """Centre lines of the posts and crossbar, which is what colour detection finds."""
+        W, H, r = self.W, self.H, self.post_r_in * IN
+        return np.array([[-r, H + r, 0], [W + r, H + r, 0], [W + r, 0, 0], [-r, 0, 0]], dtype=np.float64)
+
+    def to_json(self) -> dict:
+        return {"width_in": self.width_in, "height_in": self.height_in, "post_in": self.post_in}
+
+
+REGULATION = Net()
+OPENING_3D = REGULATION.opening_3d
+CENTERLINE_3D = REGULATION.centerline_3d
 GRAVITY = np.array([0.0, -G, 0.0])
 SPEED_OF_SOUND = 343.0
 PLANE_SIGMA_M = 0.15
@@ -53,6 +94,7 @@ class Camera:
     width: int
     height: int
     reproj_px: float = 0.0
+    net: Net = REGULATION
 
     @property
     def position(self) -> np.ndarray:
@@ -72,18 +114,18 @@ class Camera:
         return self.K[0, 0] * PUCK_D / np.maximum(self.depth(pts), 0.1)
 
 
-def solve_camera(corners_px: np.ndarray, K: np.ndarray, width: int, height: int) -> Camera | None:
+def solve_camera(corners_px: np.ndarray, K: np.ndarray, width: int, height: int, net: Net = REGULATION) -> Camera | None:
     """Camera pose from the four inside corners of the goal opening (pixels, TL TR BR BL)."""
     img = np.asarray(corners_px, dtype=np.float64).reshape(4, 2)
     try:
-        n, rvecs, tvecs, errs = cv2.solvePnPGeneric(OPENING_3D, img, K, None, flags=cv2.SOLVEPNP_IPPE)
+        n, rvecs, tvecs, errs = cv2.solvePnPGeneric(net.opening_3d, img, K, None, flags=cv2.SOLVEPNP_IPPE)
     except cv2.error:
         return None
     best = None
     for i in range(n):
         R, _ = cv2.Rodrigues(rvecs[i])
         t = np.asarray(tvecs[i], dtype=np.float64).reshape(3)
-        cam = Camera(K, R, t, width, height, float(np.ravel(errs[i])[0]))
+        cam = Camera(K, R, t, width, height, float(np.ravel(errs[i])[0]), net)
         pos = cam.position
         if pos[2] <= 0:  # the camera must be on the shooter's side of the goal line
             continue
@@ -94,10 +136,10 @@ def solve_camera(corners_px: np.ndarray, K: np.ndarray, width: int, height: int)
     return best[1] if best else None
 
 
-def opening_from_centerline(center_px: np.ndarray) -> np.ndarray:
+def opening_from_centerline(center_px: np.ndarray, net: Net = REGULATION) -> np.ndarray:
     """Inside corners of the opening, given the detected post/crossbar centre-line corners (pixels)."""
-    H, _ = cv2.findHomography(CENTERLINE_3D[:, :2], np.asarray(center_px, dtype=np.float64))
-    return cv2.perspectiveTransform(OPENING_3D[:, :2].reshape(-1, 1, 2), H).reshape(4, 2)
+    H, _ = cv2.findHomography(net.centerline_3d[:, :2], np.asarray(center_px, dtype=np.float64))
+    return cv2.perspectiveTransform(net.opening_3d[:, :2].reshape(-1, 1, 2), H).reshape(4, 2)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -207,7 +249,7 @@ def plausible(model: str, cam: Camera, q: np.ndarray, tau_lo: float, tau_hi: flo
     cam_z = cam.position[2]
     if p[0, 2] > cam_z + 1.0 or p[0, 2] < -1.0 or p[1, 2] < -6.0:
         return False
-    if abs(p[0, 0] - NET_W / 2) > 12.0:
+    if abs(p[0, 0] - cam.net.W / 2) > 12.0:
         return False
     if model == "air":
         mid = positions(model, q, np.linspace(tau_lo, tau_hi, 5))
@@ -281,19 +323,20 @@ def derived_sigmas(model: str, q: np.ndarray, cov: np.ndarray, first_tau: float)
     return {"speed_mps": float(s[0]), "net_x_in": float(s[1]), "net_y_in": float(s[2])}
 
 
-def zone(net_x_in: float, net_up_in: float) -> str:
+def zone(net_x_in: float, net_up_in: float, net: Net = REGULATION) -> str:
     """3 x 3 target grid over the opening, named from the shooter's view."""
-    col = ("left", "center", "right")[min(2, max(0, int(net_x_in // (NET_W_IN / 3))))]
-    row = ("bottom", "middle", "top")[min(2, max(0, int(net_up_in // (NET_H_IN / 3))))]
+    col = ("left", "center", "right")[min(2, max(0, int(net_x_in // (net.width_in / 3))))]
+    row = ("bottom", "middle", "top")[min(2, max(0, int(net_up_in // (net.height_in / 3))))]
     return f"{row}-{col}"
 
 
-def classify(net_x_in: float, net_up_in: float) -> dict:
+def classify(net_x_in: float, net_up_in: float, net: Net = REGULATION) -> dict:
     """Goal, post, crossbar or miss from where the puck centre crosses the goal plane.
 
     `margin_in` is how far the call is from flipping: positive distances are clear calls, small ones are close.
     """
     x, y = net_x_in, net_up_in
+    NET_W_IN, NET_H_IN, POST_R_IN = net.width_in, net.height_in, net.post_r_in
     reach = PUCK_R_IN + POST_R_IN  # puck edge touches the iron when its centre is this close to the bar centre line
     left_bar, right_bar, cross_bar = -POST_R_IN, NET_W_IN + POST_R_IN, NET_H_IN + POST_R_IN
 
@@ -301,7 +344,7 @@ def classify(net_x_in: float, net_up_in: float) -> dict:
     inside_y = y <= NET_H_IN - PUCK_R_IN
     if inside_x and inside_y:
         margin = min(x - PUCK_R_IN, NET_W_IN - PUCK_R_IN - x, NET_H_IN - PUCK_R_IN - y)
-        return {"outcome": "GOAL", "zone": zone(x, y), "miss": None, "margin_in": round(margin, 1)}
+        return {"outcome": "GOAL", "zone": zone(x, y, net), "miss": None, "margin_in": round(margin, 1)}
 
     below_bar = y <= cross_bar + reach
     hits_left = abs(x - left_bar) <= reach and below_bar
@@ -314,7 +357,7 @@ def classify(net_x_in: float, net_up_in: float) -> dict:
         )
         zx = min(max(x, 0.0), NET_W_IN - 0.01)
         zy = min(max(y, 0.0), NET_H_IN - 0.01)
-        return {"outcome": outcome, "zone": zone(zx, zy), "miss": None, "margin_in": round(reach - d, 1)}
+        return {"outcome": outcome, "zone": zone(zx, zy, net), "miss": None, "margin_in": round(reach - d, 1)}
 
     parts = []
     if y > cross_bar + reach:

@@ -2,6 +2,7 @@ package com.slapshot.app.ai
 
 import com.slapshot.app.data.Player
 import com.slapshot.app.data.ShotType
+import com.slapshot.app.data.Surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -47,6 +48,7 @@ class GeminiProvider(
         shotType: ShotType,
         poseContext: String?,
         videoOptions: AiVideoOptions,
+        surface: Surface,
         onProgress: (String) -> Unit,
     ): ShotAnalysis = withContext(Dispatchers.IO) {
         val key = apiKey().trim()
@@ -59,7 +61,7 @@ class GeminiProvider(
             onProgress("Processing video…")
             val active = waitUntilActive(key, file)
             onProgress("Analyzing technique…")
-            val text = generate(key, active.uri, mime, videoOptions, Rubric.prompt(player, shotType, poseContext, videoOptions.clips.size))
+            val text = generate(key, active.uri, mime, videoOptions, Rubric.prompt(player, shotType, poseContext, videoOptions.clips.size, surface))
             parse(text)
         } finally {
             runCatching { delete(key, file.name) }

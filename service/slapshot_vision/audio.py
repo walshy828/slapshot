@@ -28,6 +28,8 @@ class Onset:
     ringMs: float
     toneHz: float
     isRing: bool
+    #: Part of a steady run of similar taps: stickhandling, which is loud on tiles and hard floors.
+    isHandling: bool = False
 
 
 @dataclass
@@ -49,6 +51,9 @@ class ShootingResult:
     envelope: list[int]
     notes: list[str] = field(default_factory=list)
     cameraToNetFt: float | None = None
+    #: The net this session was shot at, for drawing it.
+    netWidthIn: float = 72.0
+    netHeightIn: float = 48.0
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -78,6 +83,12 @@ class AudioTuning:
     max_mph: float = 120.0
     #: After an impact, ignore the puck dropping or rattling for this long.
     settle_ms: float = 700.0
+    #: Stickhandling: at least this many taps in a row, each gap within these bounds and within this ratio of the
+    #: others, all within this many dB of each other. A shot breaks the run by being louder or off the beat.
+    handling_min_taps: int = 4
+    handling_gap_ms: tuple[float, float] = (80.0, 500.0)
+    handling_gap_ratio: float = 1.6
+    handling_spread_db: float = 6.0
 
 
 # --- decoding -----------------------------------------------------------------------------------------------
@@ -126,7 +137,7 @@ def decode(path: str) -> DecodedAudio | None:
 def analyze(samples: np.ndarray, sample_rate: int, start_offset_ms: float, geometry: ShotGeometry,
             tuning: AudioTuning = AudioTuning()) -> ShootingResult:
     samples = np.asarray(samples, dtype=np.float32)
-    onsets = detect_onsets(samples, sample_rate, start_offset_ms, tuning)
+    onsets = mark_handling(detect_onsets(samples, sample_rate, start_offset_ms, tuning), tuning)
     return ShootingResult(pair_shots(onsets, geometry, tuning), onsets, envelope(samples, sample_rate, start_offset_ms))
 
 
@@ -229,16 +240,35 @@ def _measure(samples: np.ndarray, sr: int, offset_ms: float, frame_start: int, t
     )
 
 
+def mark_handling(onsets: list[Onset], t: AudioTuning = AudioTuning()) -> list[Onset]:
+    """Flags runs of evenly spaced, equally loud taps as stickhandling so they aren't taken for shots."""
+    srt = sorted(onsets, key=lambda o: o.timeMs)
+    n = t.handling_min_taps
+    lo, hi = t.handling_gap_ms
+    for i in range(len(srt) - n + 1):
+        run = srt[i:i + n]
+        if any(o.isRing for o in run):
+            continue
+        gaps = [b.timeMs - a.timeMs for a, b in zip(run, run[1:])]
+        if min(gaps) < lo or max(gaps) > hi or max(gaps) / min(gaps) > t.handling_gap_ratio:
+            continue
+        if max(o.peakDb for o in run) - min(o.peakDb for o in run) > t.handling_spread_db:
+            continue
+        for o in run:
+            o.isHandling = True
+    return srt
+
+
 def pair_shots(onsets: list[Onset], g: ShotGeometry, t: AudioTuning = AudioTuning()) -> list[ShotEvent]:
     """
-    Groups sounds into shots. A release is followed by an impact after a delay that fits a puck between
+    Groups sounds into shots. Stickhandling taps are left out. A release is followed by an impact after a delay that fits a puck between
     min_mph and max_mph over the shooting distance. The impact sound travels the shooting distance further back
     to the phone than the release sound, so that time is taken off the flight.
     """
     sound_extra_ms = g.distance_m / SPEED_OF_SOUND * 1000
     min_gap = g.distance_m / (t.max_mph / MPS_TO_MPH) * 1000 + sound_extra_ms
     max_gap = g.distance_m / (t.min_mph / MPS_TO_MPH) * 1000 + sound_extra_ms
-    srt = sorted(onsets, key=lambda o: o.timeMs)
+    srt = sorted((o for o in onsets if not o.isHandling), key=lambda o: o.timeMs)
     events: list[ShotEvent] = []
 
     def add(release: float | None, impact: Onset | None) -> None:

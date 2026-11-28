@@ -256,6 +256,16 @@ def test_prompt_mentions_player_categories_and_clips():
     assert "categories" in coach.response_schema()["required"]
 
 
+def test_prompt_says_where_the_player_shoots():
+    player = coach.Player.from_json(PLAYER)
+    home = coach.prompt(player, pose.WRIST)
+    assert "off-ice at home on synthetic ice tiles" in home and "in shoes rather than skates" in home
+    assert "can be done at home, and categoryKey" in home
+    ice = coach.prompt(player, pose.WRIST, surface="ICE")
+    assert "SETTING: filmed on real ice, in skates." in ice and "at home or on the ice" in ice
+    assert "the ice" not in coach.prompt(player, pose.SLAP, surface="HARD_FLOOR")
+
+
 def test_player_needs_handedness():
     with pytest.raises(ValueError):
         coach.Player.from_json({**PLAYER, "shoots": "BOTH"})
@@ -331,12 +341,112 @@ def test_fusion_pairs_by_time_and_keeps_heard_only_shots():
     heard = [audio.ShotEvent(1, 1_000, 1_400, "POST", 300, 50.0), audio.ShotEvent(2, 5_000, None, "NO_IMPACT")]
     tracked = [{"release_ms": 1_010, "impact_ms": 1_420, "outcome": "GOAL", "close_call": True, "speed_mph": 55.0,
                 "path": [[0.1, 0.2], [0.3, 0.4]], "impact_point": [0.3, 0.4], "zone": "top-left"}]
-    a, b = fusion.merge(heard, tracked, trust_tracked_speed=False)
+    (a, b), dropped = fusion.merge(heard, tracked, trust_tracked_speed=False)
     assert a["number"] == 1 and a["call"] == "POST" and a["heardRing"] and not a["closeCall"]
     assert a["mph"] == 50.0 and a["mphSource"] == "sound"
     assert b["call"] == "UNKNOWN" and b["releaseMs"] == 5_000
-    (c, _) = fusion.merge(heard, tracked, trust_tracked_speed=True)
+    assert dropped == 0
+    (c, _), _ = fusion.merge(heard, tracked, trust_tracked_speed=True)
     assert c["mph"] == 55.0 and c["mphSource"] == "tracking"
+
+
+def test_fusion_drops_shots_only_one_sense_saw():
+    heard = [audio.ShotEvent(1, 1_000, 1_400, "HIT", 300, 50.0),
+             audio.ShotEvent(2, 5_000, None, "NO_IMPACT"),      # a stray sound tracking never saw
+             audio.ShotEvent(3, None, 8_000, "POST")]           # a post is kept: tracking can lose a deflection
+    tracked = [{"release_ms": 1_010, "impact_ms": 1_420, "outcome": "GOAL", "frames_seen": 30},
+               {"release_ms": 3_000, "impact_ms": 3_090, "outcome": "MISS", "frames_seen": 8},   # brief and silent
+               {"release_ms": 6_000, "impact_ms": 6_300, "outcome": "GOAL", "frames_seen": 30}]  # silent but clear
+    shots, dropped = fusion.merge(heard, tracked, trust_tracked_speed=True, tracking_worked=True, fps=120)
+    assert [(s["releaseMs"], s["call"]) for s in shots] == [(1_010, "GOAL"), (6_000, "GOAL"), (None, "POST")]
+    assert dropped == 2
+    # Sound only (no tracking): everything heard is kept.
+    shots, dropped = fusion.merge(heard, [], trust_tracked_speed=True)
+    assert len(shots) == 3 and dropped == 0
+
+
+def test_stickhandling_taps_are_not_shots():
+    rng = np.random.default_rng(3)
+    c = Clip(6)
+    t = 500.0
+    for _ in range(8):  # stickhandling on tiles: steady, equally loud taps
+        c.click(t, 0.25 * (1 + 0.15 * rng.standard_normal()))
+        t += 300 + rng.normal(0, 25)
+    c.click(t + 450, 0.8)
+    c.click(impact_at(t + 450, 40), 0.4)
+    r = audio.analyze(c.s, SR, 0.0, GEOM)
+    assert sum(o.isHandling for o in r.onsets) == 8
+    (shot,) = r.events
+    assert shot.releaseMs == pytest.approx(t + 450, abs=2) and shot.mph == pytest.approx(40, abs=1.5)
+
+
+def test_release_impact_and_rattle_are_not_handling():
+    c = Clip(3)
+    c.click(500, 0.8)
+    c.click(impact_at(500, 40), 0.5)
+    c.click(impact_at(500, 40) + 250, 0.4)  # puck dropping and rattling off the backstop
+    r = audio.analyze(c.s, SR, 0.0, GEOM)
+    assert not any(o.isHandling for o in r.onsets) and len(r.events) == 1
+
+
+# --- home nets and basements --------------------------------------------------------------------------------
+
+HOME_NET = synth.geo.Net(54.0, 44.0, 1.5)
+HOME_SHOTS = [synth.SynthShot(0.6, (0.9, 4.6), 45.0, 34.0, 45.0), synth.SynthShot(1.9, (0.9, 4.6), 10.0, 0.0, 35.0, on_ice=True),
+              synth.SynthShot(3.2, (0.9, 4.6), 70.0, 25.0, 50.0), synth.SynthShot(4.5, (0.9, 4.6), 27.0, 45.0, 40.0),
+              synth.SynthShot(5.8, (0.9, 4.6), 8.0, 36.0, 55.0)]
+HOME_CALLS = ["GOAL", "GOAL", "MISS", "CROSSBAR", "GOAL"]
+
+
+def home_camera():
+    return synth.make_camera(position=(1.0, 1.1, 6.5), look_at=(HOME_NET.W / 2, 0.6, 0.0))
+
+
+def test_net_size_must_match_the_net(tmp_path):
+    from slapshot_vision import pipeline
+    from test_vision import heard_ms
+
+    cam = home_camera()
+    path = str(tmp_path / "home.mp4")
+    synth.render(path, cam, HOME_SHOTS, net=HOME_NET)
+    heard = heard_ms(cam, HOME_SHOTS)
+    right, _ = pipeline.analyze(path, net=HOME_NET, impacts_ms=heard)
+    wrong, _ = pipeline.analyze(path, impacts_ms=heard)
+    assert right["net_size"] == {"width_in": 54.0, "height_in": 44.0, "post_in": 1.5}
+    assert right["camera"]["distance_to_goal_line_ft"] == pytest.approx(6.5 / synth.geo.FT, abs=0.5)
+    assert [s["outcome"] for s in right["shots"]] == HOME_CALLS
+    for got, want in zip(right["shots"], HOME_SHOTS):
+        assert got["net_x_in"] == pytest.approx(want.target_x_in, abs=1.5)
+        assert got["speed_mph"] == pytest.approx(want.speed_mph, rel=0.05)
+    # Assuming a regulation net puts the camera in the wrong place and the shots in the wrong spots.
+    assert abs(wrong["camera"]["distance_to_goal_line_ft"] - right["camera"]["distance_to_goal_line_ft"]) > 1.5
+    assert max(abs(s["net_x_in"] - w.target_x_in) for s, w in zip(wrong["shots"], HOME_SHOTS)) > 10
+
+
+@pytest.mark.parametrize("scene", [
+    dict(backdrop=(40, 40, 40), floor=(120, 120, 120), puck=(60, 128, 120)),  # green biscuit, same brightness as the tiles
+    dict(backdrop=(60, 60, 60), floor=(140, 140, 140), flicker=0.12, shooter=False),  # LED/fluorescent banding
+], ids=["green-biscuit-on-grey-tiles", "flickering-lights"])
+def test_basement_scenes(tmp_path, scene):
+    from slapshot_vision import pipeline
+    from test_vision import heard_ms
+
+    cam = home_camera()
+    path = str(tmp_path / "b.mp4")
+    synth.render(path, cam, HOME_SHOTS, net=HOME_NET, **scene)
+    heard = heard_ms(cam, HOME_SHOTS)
+    res, _ = pipeline.analyze(path, net=HOME_NET, impacts_ms=heard)
+    # As in a real session: combined with what was heard, which also screens out the shooter's own movement.
+    events = [audio.ShotEvent(i + 1, s.t_release * 1000 + 25, h, "HIT") for i, (s, h) in enumerate(zip(HOME_SHOTS, heard))]
+    shots, _ = fusion.merge(events, res["shots"], trust_tracked_speed=True, tracking_worked=True, fps=res["video"]["fps"])
+    assert [s["call"] for s in shots] == HOME_CALLS
+    for got, want in zip(shots, HOME_SHOTS):
+        assert got["netXIn"] == pytest.approx(want.target_x_in, abs=2.0)
+
+
+def test_net_size_is_validated(api):
+    r = api.post("/jobs/shooting", files={"video": ("c.mp4", b"\0")}, data={"net_width_in": "200"})
+    assert r.status_code == 422 and "Net size" in r.json()["detail"]
 
 
 # --- job API ------------------------------------------------------------------------------------------------

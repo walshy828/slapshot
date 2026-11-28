@@ -10,6 +10,8 @@ import numpy as np
 from . import geometry as geo
 
 MAX_PER_FRAME = 60
+#: A real shot is seen over at least this much of its path; a swaying body or a stick edge moves far less.
+MIN_TRAVEL_M = 0.75
 
 
 @dataclass
@@ -71,6 +73,10 @@ def find_candidates(path: str, cam: geo.Camera, fps: float, windows: list[tuple[
 
     Comparing each frame with one slightly earlier and one slightly later (rather than with a fixed background)
     ignores pucks already lying in the net, slow lighting changes and anything else that isn't moving right now.
+
+    Frames are compared in colour, so a green or orange training puck shows up against a floor or tarp of the same
+    brightness, and after removing broad shading, so the moving light bands that mains-powered lights cause at
+    high frame rates aren't mistaken for motion.
     """
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
@@ -89,6 +95,17 @@ def find_candidates(path: str, cam: geo.Camera, fps: float, windows: list[tuple[
         t = idx / fps
         return any(a - 0.1 <= t <= b + 0.1 for a, b in windows)
 
+    # Shading is anything broader than a few pucks; the box filter's cost doesn't depend on its size.
+    shade_k = int(max(31, 4 * d_near)) | 1
+
+    def prep(frame: np.ndarray) -> np.ndarray:
+        g = cv2.GaussianBlur(frame, (3, 3), 0)
+        return cv2.subtract(g, cv2.blur(g, (shade_k, shade_k)), dtype=cv2.CV_16S)
+
+    def strongest(d: np.ndarray) -> np.ndarray:
+        b, g, r = cv2.split(d)
+        return cv2.max(cv2.max(b, g), r)
+
     buf: deque[tuple[int, np.ndarray]] = deque(maxlen=2 * k + 1)
     out_f: list[int] = []
     out_uv: list[tuple[float, float]] = []
@@ -97,19 +114,18 @@ def find_candidates(path: str, cam: geo.Camera, fps: float, windows: list[tuple[
         ok, frame = cap.read()
         if not ok:
             break
-        buf.append((idx, cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (3, 3), 0)))
+        buf.append((idx, prep(frame)))
         idx += 1
         if len(buf) < 2 * k + 1:
             continue
         mid_idx, mid = buf[k]
         if not wanted(mid_idx):
             continue
-        d1 = cv2.absdiff(mid, buf[0][1])
-        d2 = cv2.absdiff(mid, buf[-1][1])
-        moving = cv2.min(d1, d2)
+        # Largest change in any colour channel, against both neighbours.
+        moving = cv2.min(strongest(cv2.absdiff(mid, buf[0][1])), strongest(cv2.absdiff(mid, buf[-1][1])))
         noise = float(np.median(moving[::8, ::8])) * 1.48 + 1.0
         thr = max(14.0, 5.0 * noise)
-        _, mask = cv2.threshold(moving, thr, 255, cv2.THRESH_BINARY)
+        mask = (moving > thr).astype(np.uint8)
         n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
         if n <= 1 or n > 2000:  # nothing moving, or the whole frame moved (camera bumped)
             continue
@@ -291,6 +307,9 @@ def _search_window(model, cam, cf, cuv, fps, tol, rng, iters, min_frames):
     if not geo.plausible(model, cam, q, float(tau[0]), float(tau[-1])):
         return None
     if np.linalg.norm(cuv[inl[-1]] - cuv[inl[0]]) < 3 * tol:
+        return None
+    ends = geo.positions(model, q, np.array([tau[0], tau[-1]]))
+    if np.linalg.norm(ends[1] - ends[0]) < MIN_TRAVEL_M:
         return None
     frames = cf[inl]
     return Track(model, q, cov, t_ref, frames, cuv[inl], rms, span_frames=int(frames[-1] - frames[0] + 1))

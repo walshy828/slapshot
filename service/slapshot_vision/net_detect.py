@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .geometry import NET_H_IN, NET_W_IN, opening_from_centerline
+from .geometry import REGULATION, Net, opening_from_centerline
 
 
 @dataclass
@@ -68,7 +68,7 @@ def _coverage(mask: np.ndarray, a: np.ndarray, b: np.ndarray, radius: int) -> fl
     return hit / n
 
 
-def _candidate(mask: np.ndarray, box: tuple[int, int, int, int]) -> NetDetection | None:
+def _candidate(mask: np.ndarray, box: tuple[int, int, int, int], net: Net) -> NetDetection | None:
     x0, y0, bw, bh = box
     ys, xs = np.nonzero(mask[y0 : y0 + bh, x0 : x0 + bw])
     pts = np.stack([xs + x0, ys + y0], axis=1).astype(np.float64)
@@ -109,11 +109,11 @@ def _candidate(mask: np.ndarray, box: tuple[int, int, int, int]) -> NetDetection
         return None
     radius = int(max(2, band / 2))
     cover = min(_coverage(mask, tl, bl, radius), _coverage(mask, tr, br, radius), _coverage(mask, tl, tr, radius))
-    shape = max(0.0, 1.0 - abs(aspect - NET_W_IN / NET_H_IN) / 1.5)
-    return NetDetection(opening_from_centerline(center), float(cover * (0.6 + 0.4 * shape)))
+    shape = max(0.0, 1.0 - abs(aspect - net.width_in / net.height_in) / 1.5)
+    return NetDetection(opening_from_centerline(center, net), float(cover * (0.6 + 0.4 * shape)))
 
 
-def detect_net(bgr: np.ndarray) -> NetDetection | None:
+def detect_net(bgr: np.ndarray, net: Net = REGULATION) -> NetDetection | None:
     """Best goal-frame candidate in a still frame, or None when nothing net-shaped and red is visible."""
     h, w = bgr.shape[:2]
     mask = red_mask(bgr)
@@ -127,7 +127,7 @@ def detect_net(bgr: np.ndarray) -> NetDetection | None:
             continue
         if area / float(bw * bh) > 0.5:  # a goal frame is hollow; a solid red patch is something else
             continue
-        cand = _candidate(mask, (int(x), int(y), int(bw), int(bh)))
+        cand = _candidate(mask, (int(x), int(y), int(bw), int(bh)), net)
         if cand and (best is None or cand.confidence > best.confidence):
             best = cand
     return best if best and best.confidence >= 0.35 else None

@@ -59,7 +59,7 @@ class AnalysisViewModel(private val graph: AppGraph, private val videoDir: File)
                         emptyList()
                     }
                     withContext(Dispatchers.IO) {
-                        provider.analyze(video, player, type, pose?.let { PoseAnalyzer.promptContext(it, type) }, AiVideoOptions(prefs.aiFps, clips)) {
+                        provider.analyze(video, player, type, pose?.let { PoseAnalyzer.promptContext(it, type) }, AiVideoOptions(prefs.aiFps, clips), prefs.surface) {
                             _state.value = AnalysisState.Running(it)
                         }
                     } to provider.modelName

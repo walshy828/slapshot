@@ -228,9 +228,9 @@ fun ShootingCompareScreen(aId: Long, bId: Long, repo: Repository, onBack: () -> 
         if (a.shots.any { it.netXIn != null } || b.shots.any { it.netXIn != null }) {
             SectionCard("Where the shots went") {
                 Eyebrow("Before")
-                NetChart(a.shots)
+                NetChart(a.shots, net = repo.netSize(a.session))
                 Eyebrow("After", color = MaterialTheme.colorScheme.primary)
-                NetChart(b.shots)
+                NetChart(b.shots, net = repo.netSize(b.session))
                 NetChartLegend()
             }
         }

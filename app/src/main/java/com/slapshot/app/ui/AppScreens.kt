@@ -16,6 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +51,8 @@ import kotlinx.coroutines.flow.first
 import com.slapshot.app.ai.AnalysisException
 import com.slapshot.app.ai.Rubric
 import com.slapshot.app.data.AiClip
+import com.slapshot.app.data.NetSize
+import com.slapshot.app.data.Surface
 import com.slapshot.app.data.AnalysisMode
 import com.slapshot.app.data.CategoryScore
 import com.slapshot.app.data.Player
@@ -368,7 +374,9 @@ private fun ShootingProgress(player: Player, repo: Repository) {
         }
         return
     }
-    val summary = remember(shots) { ShootingInsights.summarize(shots) }
+    // Charts and patterns use the net from the latest session; most players shoot at one net.
+    val net = remember(chrono.lastOrNull()?.id) { repo.netSize(chrono.lastOrNull()) }
+    val summary = remember(shots, net) { ShootingInsights.summarize(shots, net) }
 
     if (tracked.isNotEmpty()) {
         val pct = tracked.map { it.goals!! * 100.0 / it.shots }
@@ -396,7 +404,7 @@ private fun ShootingProgress(player: Player, repo: Repository) {
     val recent = shots.takeLast(150)
     if (recent.any { it.netXIn != null }) {
         SectionCard("Where the shots go") {
-            NetChart(recent)
+            NetChart(recent, net = net)
             NetChartLegend()
             Hint("The latest ${recent.size} shots, seen from the shooter's side.")
         }
@@ -431,6 +439,8 @@ fun SettingsScreen(prefs: Prefs, onBack: (() -> Unit)?, insets: androidx.compose
     val scope = rememberCoroutineScope()
 
     Screen("Settings", onBack, insets = insets) {
+        WhereYouShoot(prefs)
+
         SectionCard("Shot tracking") {
             Hint(
                 "Goals, misses, placement and tracked speed for shooting sessions. Runs on the SlapShot vision service on your own " +
@@ -505,3 +515,51 @@ fun SettingsScreen(prefs: Prefs, onBack: (() -> Unit)?, insets: androidx.compose
         }
     }
 }
+
+
+/** Surface and net size: most sessions are off-ice at home, at a net that often isn't regulation size. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WhereYouShoot(prefs: Prefs) {
+    var surface by remember { mutableStateOf(prefs.surface) }
+    var net by remember { mutableStateOf(prefs.netSize) }
+    var width by remember { mutableStateOf(net.widthIn.inches()) }
+    var height by remember { mutableStateOf(net.heightIn.inches()) }
+    var post by remember { mutableStateOf(net.postIn.inches()) }
+    fun typed() = NetSize(width.toDoubleOrNull() ?: -1.0, height.toDoubleOrNull() ?: -1.0, post.toDoubleOrNull() ?: -1.0)
+    fun pick(n: NetSize) {
+        net = n; prefs.netSize = n
+        width = n.widthIn.inches(); height = n.heightIn.inches(); post = n.postIn.inches()
+    }
+
+    SectionCard("Where you shoot") {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface.entries.forEach { FilterChip(surface == it, { surface = it; prefs.surface = it }, { Text(it.label) }) }
+        }
+        Hint(
+            if (surface.offIce) "Technique reviews judge your stance and weight transfer as off-ice shooting in shoes, and suggest drills that fit at home."
+            else "Technique reviews judge you as skating on ice.",
+        )
+        Text("Your net", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NetSize.PRESETS.forEach { (label, n) -> FilterChip(net == n, { pick(n) }, { Text(label) }) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            @Composable
+            fun field(value: String, label: String, onChange: (String) -> Unit) = OutlinedTextField(
+                value, { onChange(it); typed().takeIf { t -> t.valid }?.let { t -> net = t; prefs.netSize = t } },
+                label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f),
+                isError = !typed().valid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+            field(width, "Width (in)") { width = it }
+            field(height, "Height (in)") { height = it }
+            field(post, "Posts (in)") { post = it }
+        }
+        Hint(
+            "Measure the inside of the opening, post to post and floor to crossbar. Shot tracking works out distance, speed and " +
+                "placement from this size, so a wrong size throws them all off.",
+        )
+    }
+}
+
+private fun Double.inches() = if (this % 1.0 == 0.0) toInt().toString() else "%.3f".format(java.util.Locale.US, this).trimEnd('0').trimEnd('.')

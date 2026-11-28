@@ -12,6 +12,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 
 from . import coach, jobs, pipeline, posetrack
+from . import geometry as geo
 from .net_detect import detect_net
 
 app = FastAPI(title="SlapShot vision", version=pipeline.VERSION)
@@ -34,6 +35,18 @@ def _save(upload: UploadFile) -> str:
         return tmp.name
 
 
+NET_WIDTH = Form(None, description="Net opening width in inches. Default 72 (regulation).")
+NET_HEIGHT = Form(None, description="Net opening height in inches. Default 48 (regulation).")
+POST = Form(None, description="Post and crossbar thickness in inches. Default 2.375 (regulation).")
+
+
+def _net(width_in: float | None, height_in: float | None, post_in: float | None) -> geo.Net:
+    try:
+        return geo.Net.parse(width_in, height_in, post_in)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
 def _json_list(text: str | None, what: str):
     if not text:
         return None
@@ -54,13 +67,20 @@ def health() -> dict:
 
 
 @app.post("/net/detect", dependencies=[Depends(check_key)])
-def net_detect(video: UploadFile | None = File(None), image: UploadFile | None = File(None)) -> dict:
+def net_detect(
+    video: UploadFile | None = File(None),
+    image: UploadFile | None = File(None),
+    net_width_in: float | None = NET_WIDTH,
+    net_height_in: float | None = NET_HEIGHT,
+    post_in: float | None = POST,
+) -> dict:
     """Proposes the net corners for the app's confirm-or-nudge screen, from one still frame or a whole clip."""
+    net = _net(net_width_in, net_height_in, post_in)
     if image is not None:
         frame = cv2.imdecode(np.frombuffer(image.file.read(), np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             raise HTTPException(422, "Could not read that image.")
-        det = detect_net(frame)
+        det = detect_net(frame, net)
         if det is None:
             return {"found": False}
         h, w = frame.shape[:2]
@@ -71,7 +91,7 @@ def net_detect(video: UploadFile | None = File(None), image: UploadFile | None =
         raise HTTPException(422, "Send an image or a video.")
     path = _save(video)
     try:
-        return pipeline.net_json(pipeline.locate_net(path))
+        return pipeline.net_json(pipeline.locate_net(path, net=net))
     except ValueError as e:
         raise HTTPException(422, str(e))
     finally:
@@ -88,7 +108,11 @@ def analyze(
     windows_ms: str | None = Form(None, description="JSON [[start,end],...] to limit the puck search."),
     impacts_ms: str | None = Form(None, description="JSON [t,...]: when impact sounds were heard."),
     annotate: bool = Form(False, description="Also return a PNG with the paths drawn on it."),
+    net_width_in: float | None = NET_WIDTH,
+    net_height_in: float | None = NET_HEIGHT,
+    post_in: float | None = POST,
 ) -> dict:
+    net = _net(net_width_in, net_height_in, post_in)
     path = _save(video)
     try:
         result, background = pipeline.analyze(
@@ -99,6 +123,7 @@ def analyze(
             capture_fps=capture_fps,
             windows_ms=_json_list(windows_ms, "windows_ms"),
             impacts_ms=_json_list(impacts_ms, "impacts_ms"),
+            net=net,
         )
         if annotate:
             ok, png = cv2.imencode(".png", pipeline.annotate(background, result))
@@ -189,19 +214,23 @@ def job_technique(
     mode: str = Form("ai", description="ai (Gemini review) or local (body angles only, no AI)."),
     ai_fps: int = Form(4, description="Frames per second Gemini samples; cost scales with it."),
     ai_clip: str = Form("shots", description="shots (send only around detected shots) or whole."),
+    surface: str = Form("SYNTHETIC", description="Where the player shoots: SYNTHETIC (tiles or a shooting pad), HARD_FLOOR or ICE."),
 ) -> dict:
     shot_type = shot_type.upper()
     if shot_type not in ("WRIST", "SNAP", "SLAP"):
         raise HTTPException(422, "shot_type must be WRIST, SNAP or SLAP.")
     if mode not in ("ai", "local"):
         raise HTTPException(422, "mode must be ai or local.")
+    surface = surface.upper()
+    if surface not in coach.SURFACES:
+        raise HTTPException(422, "surface must be SYNTHETIC, HARD_FLOOR or ICE.")
     if ai_clip not in ("shots", "whole"):
         raise HTTPException(422, "ai_clip must be shots or whole.")
     if mode == "ai" and not coach.Gemini().configured:
         raise HTTPException(422, "AI review isn't set up on this server: GEMINI_API_KEY is not set. Use mode=local.")
     if mode == "local" and not posetrack.available():
         raise HTTPException(422, "Body tracking isn't installed on this server, so mode=local can't run.")
-    opts = {"player": _player(player), "shot_type": shot_type, "mode": mode, "ai_fps": ai_fps, "ai_clip": ai_clip}
+    opts = {"player": _player(player), "shot_type": shot_type, "mode": mode, "ai_fps": ai_fps, "ai_clip": ai_clip, "surface": surface}
     return _enqueue("technique", jobs.run_technique, video, opts)
 
 
@@ -216,13 +245,17 @@ def job_shooting(
     capture_fps: float | None = Form(None, description="Real capture rate for slow-motion files."),
     track_puck: bool = Form(True, description="false for sound-only timing."),
     annotate: bool = Form(False, description="Also return a PNG with the paths drawn on it."),
+    net_width_in: float | None = NET_WIDTH,
+    net_height_in: float | None = NET_HEIGHT,
+    post_in: float | None = POST,
 ) -> dict:
+    net = _net(net_width_in, net_height_in, post_in)
     if corners is not None and pipeline.parse_corners(corners) is None:
         raise HTTPException(422, "corners must be 8 comma-separated numbers between 0 and 1.")
     opts = {
         "distance_ft": distance_ft, "camera_behind_ft": camera_behind_ft, "corners": corners,
         "fov_long_deg": fov_long_deg, "focal_px": focal_px, "capture_fps": capture_fps,
-        "track_puck": track_puck, "annotate": annotate,
+        "track_puck": track_puck, "annotate": annotate, "net": net.to_json(),
     }
     return _enqueue("shooting", jobs.run_shooting, video, opts)
 

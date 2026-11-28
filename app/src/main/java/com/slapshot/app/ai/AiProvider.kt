@@ -2,6 +2,7 @@ package com.slapshot.app.ai
 
 import com.slapshot.app.data.Player
 import com.slapshot.app.data.ShotType
+import com.slapshot.app.data.Surface
 import java.io.File
 
 interface AiProvider {
@@ -14,6 +15,7 @@ interface AiProvider {
         shotType: ShotType,
         poseContext: String? = null,
         videoOptions: AiVideoOptions = AiVideoOptions(),
+        surface: Surface = Surface.SYNTHETIC,
         onProgress: (String) -> Unit = {},
     ): ShotAnalysis
 }

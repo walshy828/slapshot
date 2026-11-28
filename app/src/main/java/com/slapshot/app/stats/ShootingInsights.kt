@@ -1,5 +1,6 @@
 package com.slapshot.app.stats
 
+import com.slapshot.app.data.NetSize
 import com.slapshot.app.data.ShotRecord
 import com.slapshot.app.data.call
 import com.slapshot.app.shoot.ShotCall
@@ -11,7 +12,7 @@ object ShootingInsights {
 
     data class Summary(val tracked: Int, val goals: Int, val scoringPct: Int?, val avgMph: Double?, val tips: List<String>)
 
-    fun summarize(shots: List<ShotRecord>): Summary {
+    fun summarize(shots: List<ShotRecord>, net: NetSize = NetSize.REGULATION): Summary {
         val tracked = shots.filter { it.call != ShotCall.UNKNOWN }
         val goals = tracked.filter { it.call == ShotCall.GOAL }
         val misses = tracked.filter { it.call == ShotCall.MISS }
@@ -33,14 +34,14 @@ object ShootingInsights {
                         tips += "Most misses ($right of ${misses.size}) go wide right. Check where the blade points at the finish and pick a spot inside the right post."
                 }
             }
-            // Which side the goals favour (thirds of the 72 in opening).
+            // Which side the goals favour (thirds of the opening).
             val placed = goals.filter { it.netXIn != null }
             if (placed.size >= 5) {
-                val left = placed.count { it.netXIn!! < 24 }
-                val right = placed.count { it.netXIn!! >= 48 }
+                val left = placed.count { it.netXIn!! < net.widthIn / 3 }
+                val right = placed.count { it.netXIn!! >= net.widthIn * 2 / 3 }
                 if (left * 10 >= placed.size * 6) tips += "You score mostly on the left side ($left of ${placed.size} goals). Spend a set aiming only at the right side."
                 if (right * 10 >= placed.size * 6) tips += "You score mostly on the right side ($right of ${placed.size} goals). Spend a set aiming only at the left side."
-                val top = placed.count { (it.netYIn ?: 48.0) < 16 }
+                val top = placed.count { (it.netYIn ?: net.heightIn) < net.heightIn / 3 }
                 if (top == 0) tips += "None of your goals were in the top third of the net. Work on lifting the puck: open the blade and finish high."
             }
             // Power against accuracy.

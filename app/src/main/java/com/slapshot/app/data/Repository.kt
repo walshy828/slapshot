@@ -37,6 +37,11 @@ class Repository(private val db: AppDatabase) {
     fun shootingResult(s: ShootingSession): ShootingResult? =
         runCatching { AnalysisJson.decodeFromString(ShootingResult.serializer(), s.resultJson) }.getOrNull()
 
+    /** The net a session was shot at (regulation for sessions saved before net size was recorded). */
+    fun netSize(s: ShootingSession?): NetSize =
+        s?.let { shootingResult(it) }?.let { NetSize(it.netWidthIn, it.netHeightIn, NetSize.REGULATION.postIn) }?.takeIf { it.valid }
+            ?: NetSize.REGULATION
+
     suspend fun shots(sessionId: Long): List<ShotRecord> = db.shootingDao().shotsFor(sessionId)
     fun shotsForPlayer(playerId: Long): Flow<List<ShotRecord>> = db.shootingDao().observeShotsForPlayer(playerId)
 

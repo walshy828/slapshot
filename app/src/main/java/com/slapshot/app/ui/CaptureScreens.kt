@@ -10,7 +10,11 @@ import android.util.Range
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.core.ExtendableBuilder
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -95,6 +99,12 @@ private suspend fun awaitCameraProvider(ctx: Context): ProcessCameraProvider =
         future.addListener({ cont.resume(future.get()) }, ContextCompat.getMainExecutor(ctx))
     }
 
+private fun <T> antiFlicker(builder: ExtendableBuilder<T>) {
+    Camera2Interop.Extender(builder).setCaptureRequestOption(
+        CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO,
+    )
+}
+
 /**
  * Field of view along the long side of the sensor, in degrees, from the lens focal length and sensor size. Video
  * stabilisation crops a little tighter than this, so tracked speeds can read a few percent high.
@@ -177,8 +187,14 @@ private fun ColumnScope.RecorderPane(
         val ranges = info?.supportedFrameRateRanges.orEmpty()
         val fpsRange = if (behindView) ranges.filter { it.lower == it.upper && it.lower >= 60 }.maxByOrNull { it.lower } ?: Range(30, 60) else Range(30, 60)
         lensFov = info?.let(::lensFovDeg)
-        val capture = VideoCapture.Builder(recorder).setTargetFrameRate(fpsRange).build()
-        val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+        // Indoor LED and fluorescent lights flicker with the mains; ask the camera to pick exposures that hide it.
+        // At high frame rates the shutter is too short to hide it fully, so the tracker also ignores broad bands.
+        val captureBuilder = VideoCapture.Builder(recorder).setTargetFrameRate(fpsRange)
+        val previewBuilder = Preview.Builder()
+        antiFlicker(captureBuilder)
+        antiFlicker(previewBuilder)
+        val capture = captureBuilder.build()
+        val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider }
         provider.unbindAll()
         provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
         videoCapture = capture

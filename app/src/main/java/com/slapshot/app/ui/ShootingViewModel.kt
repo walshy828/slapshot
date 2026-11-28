@@ -39,7 +39,7 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
 
     /** Net corners proposed by the tracking service from a still frame; null if it is off, unreachable or unsure. */
     suspend fun proposeNet(jpeg: ByteArray): NetCorners? = try {
-        graph.vision()?.detectNet(jpeg)
+        graph.vision()?.detectNet(jpeg, graph.prefs.netSize)
     } catch (e: AnalysisException) {
         null
     }
@@ -50,6 +50,7 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
         val prefs = graph.prefs
         val distanceFt = prefs.shootDistanceFt
         val cameraFt = prefs.cameraBehindFt
+        val net = prefs.netSize
         val vision = graph.vision()
         _state.value = AnalysisState.Running("Listening for shots…")
         job = viewModelScope.launch {
@@ -69,7 +70,7 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
                 if (vision != null) {
                     _state.value = AnalysisState.Running("Tracking the puck… longer clips take a few minutes.")
                     try {
-                        tracked = vision.analyze(video, corners, heard.events.mapNotNull { it.impactMs }, fovLongDeg)
+                        tracked = vision.analyze(video, corners, heard.events.mapNotNull { it.impactMs }, fovLongDeg, net)
                         notes += tracked.warnings
                         if (audio == null) notes += "No sound in this clip, so posts couldn't be heard."
                         if (fovLongDeg == null) notes += "Imported clip: the lens isn't known, so tracked speeds may be off by 10-15%."
@@ -77,7 +78,14 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
                         notes += "Puck tracking didn't run: ${e.message} Showing what was heard instead."
                     }
                 }
-                val shots = ShotFusion.merge(heard.events, tracked?.shots.orEmpty(), trustTrackedSpeed = fovLongDeg != null)
+                val merged = ShotFusion.combine(
+                    heard.events, tracked?.shots.orEmpty(), trustTrackedSpeed = fovLongDeg != null,
+                    trackingWorked = tracked?.camera != null, fps = tracked?.video?.fps,
+                )
+                val shots = merged.shots
+                if (merged.dropped > 0) {
+                    notes += "Left out ${merged.dropped} sound(s) or movement(s) that looked like shots but weren't confirmed by both the sound and the puck tracking."
+                }
                 if (shots.isEmpty()) {
                     throw AnalysisException(
                         notes.firstOrNull { it.startsWith("Puck tracking didn't run") }
@@ -88,7 +96,9 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
                             },
                     )
                 }
-                val result = heard.copy(notes = notes, cameraToNetFt = tracked?.camera?.distanceToGoalLineFt)
+                val result = heard.copy(
+                    notes = notes, cameraToNetFt = tracked?.camera?.distanceToGoalLineFt, netWidthIn = net.widthIn, netHeightIn = net.heightIn,
+                )
                 val kept = if (prefs.keepVideos) withContext(Dispatchers.IO) { keep(video) } else null
                 val detector = SHOOTING_DETECTOR + (tracked?.let { " + ${it.version}" } ?: "")
                 val id = graph.repo.saveShooting(player, distanceFt, cameraFt, corners, result, kept, shots, tracked != null, detector)

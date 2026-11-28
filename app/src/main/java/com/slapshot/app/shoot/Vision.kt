@@ -2,6 +2,7 @@ package com.slapshot.app.shoot
 
 import com.slapshot.app.ai.AnalysisException
 import com.slapshot.app.ai.AnalysisJson
+import com.slapshot.app.data.NetSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -36,6 +37,7 @@ data class VisionShot(
     @SerialName("azimuth_deg") val azimuthDeg: Double? = null,
     @SerialName("release_distance_ft") val releaseDistanceFt: Double? = null,
     val confidence: Double? = null,
+    @SerialName("frames_seen") val framesSeen: Int? = null,
     /** Normalized image points from the release to the goal line. */
     val path: List<List<Double>> = emptyList(),
     @SerialName("impact_point") val impactPoint: List<Double> = emptyList(),
@@ -48,8 +50,12 @@ data class VisionNet(val found: Boolean = false, val corners: String? = null, va
 data class VisionCamera(@SerialName("distance_to_goal_line_ft") val distanceToGoalLineFt: Double? = null)
 
 @Serializable
+data class VisionVideo(val fps: Double? = null)
+
+@Serializable
 data class VisionResult(
     val version: String = "",
+    val video: VisionVideo? = null,
     val net: VisionNet = VisionNet(),
     val camera: VisionCamera? = null,
     val shots: List<VisionShot> = emptyList(),
@@ -77,18 +83,26 @@ class VisionClient(
     }
 
     /** Net corners proposed from one still frame; null when no net was found. */
-    suspend fun detectNet(jpeg: ByteArray): NetCorners? {
+    suspend fun detectNet(jpeg: ByteArray, net: NetSize = NetSize.REGULATION): NetCorners? {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("image", "still.jpg", jpeg.toRequestBody("image/jpeg".toMediaType()))
+            .addNet(net)
             .build()
         return call(Request.Builder().url("$base/net/detect").post(body)) {
             AnalysisJson.decodeFromString(VisionNet.serializer(), it).takeIf { n -> n.found }?.let { n -> NetCorners.decode(n.corners) }
         }
     }
 
-    suspend fun analyze(video: File, corners: NetCorners?, impactsHeardMs: List<Double>, fovLongDeg: Double?): VisionResult {
+    suspend fun analyze(
+        video: File,
+        corners: NetCorners?,
+        impactsHeardMs: List<Double>,
+        fovLongDeg: Double?,
+        net: NetSize = NetSize.REGULATION,
+    ): VisionResult {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("video", video.name, video.asRequestBody("video/mp4".toMediaType()))
+            .addNet(net)
             .apply {
                 corners?.let { addFormDataPart("corners", it.encode()) }
                 fovLongDeg?.let { addFormDataPart("fov_long_deg", "%.2f".format(java.util.Locale.US, it)) }
@@ -114,6 +128,13 @@ class VisionClient(
         } catch (e: kotlinx.serialization.SerializationException) {
             throw AnalysisException("The shot tracking service sent a reply this app version doesn't understand.", e)
         }
+    }
+
+    private fun MultipartBody.Builder.addNet(net: NetSize) = apply {
+        fun f(v: Double) = "%.3f".format(java.util.Locale.US, v)
+        addFormDataPart("net_width_in", f(net.widthIn))
+        addFormDataPart("net_height_in", f(net.heightIn))
+        addFormDataPart("post_in", f(net.postIn))
     }
 
     companion object {
@@ -165,6 +186,15 @@ object ShotFusion {
     /** A heard shot and a tracked shot this close together in time are the same shot. */
     const val MATCH_MS = 300.0
 
+    /** A track seen for less than this, with no sound to back it up, is more likely a stick or a body than a puck. */
+    const val SILENT_MIN_SEEN_S = 0.1
+
+    /** Combined shots, and how many shots only one of sound or tracking noticed were left out. */
+    data class Merged(val shots: List<TrackedShot>, val dropped: Int)
+
+    fun merge(audio: List<ShotEvent>, vision: List<VisionShot>, trustTrackedSpeed: Boolean): List<TrackedShot> =
+        combine(audio, vision, trustTrackedSpeed).shots
+
     /**
      * Pairs each tracked puck with the sound of the same shot. Tracking decides where the puck went; the sound adds
      * the ring of a post and a second speed measurement. Shots that were only heard are kept as [ShotCall.UNKNOWN]
@@ -172,15 +202,30 @@ object ShotFusion {
      *
      * @param trustTrackedSpeed false when the lens is unknown (an imported clip), where the tracked speed can be
      * off by 10-15% and the sound-timed speed is preferred if there is one.
+     * @param trackingWorked the net was found and the camera solved. Then a heard shot tracking never saw is more
+     * likely a stray sound (on a hard floor, stickhandling or a puck rattling back), and only posts are kept.
+     * @param fps the clip's frame rate. When sound was heard at all, a track seen for under [SILENT_MIN_SEEN_S] with no
+     * sound of its own is dropped too.
      */
-    fun merge(audio: List<ShotEvent>, vision: List<VisionShot>, trustTrackedSpeed: Boolean): List<TrackedShot> {
+    fun combine(
+        audio: List<ShotEvent>,
+        vision: List<VisionShot>,
+        trustTrackedSpeed: Boolean,
+        trackingWorked: Boolean = false,
+        fps: Double? = null,
+    ): Merged {
         val used = BooleanArray(audio.size)
         val out = mutableListOf<TrackedShot>()
+        var dropped = 0
         for (v in vision) {
             val vt = v.impactMs ?: v.releaseMs
             val match = audio.indices.filter { !used[it] }.minByOrNull { i -> gap(audio[i], v) }
                 ?.takeIf { vt != null && gap(audio[it], v) <= MATCH_MS }
             val a = match?.let { used[it] = true; audio[it] }
+            if (a == null && audio.isNotEmpty() && fps != null && (v.framesSeen ?: Int.MAX_VALUE) < SILENT_MIN_SEEN_S * fps) {
+                dropped++
+                continue
+            }
             val rang = a?.outcome == ShotOutcome.POST
             var call = runCatching { ShotCall.valueOf(v.outcome) }.getOrDefault(ShotCall.UNKNOWN)
             // Tracking couldn't separate "just in" from "off the iron", and the iron was heard.
@@ -207,13 +252,17 @@ object ShotFusion {
         audio.forEachIndexed { i, a ->
             if (used[i]) return@forEachIndexed
             val rang = a.outcome == ShotOutcome.POST
+            if (trackingWorked && !rang) {
+                dropped++
+                return@forEachIndexed
+            }
             out += TrackedShot(
                 number = 0, releaseMs = a.releaseMs, impactMs = a.impactMs,
                 call = if (rang) ShotCall.POST else ShotCall.UNKNOWN,
                 mph = a.mph, mphSource = a.mph?.let { "sound" }, heardRing = rang,
             )
         }
-        return out.sortedBy { it.releaseMs ?: it.impactMs ?: 0.0 }.mapIndexed { i, s -> s.copy(number = i + 1) }
+        return Merged(out.sortedBy { it.releaseMs ?: it.impactMs ?: 0.0 }.mapIndexed { i, s -> s.copy(number = i + 1) }, dropped)
     }
 
     private fun gap(a: ShotEvent, v: VisionShot): Double {

@@ -1,6 +1,7 @@
 # SlapShot vision service
 
-Server-side analysis for SlapShot, so any client (the Android app, a web app) can upload a clip and get the
+Server-side analysis for SlapShot, built mainly for off-ice shooting at home (a shooting pad or synthetic tiles and a
+home net), but it works on a rink too, so any client (the Android app, a web app) can upload a clip and get the
 same results the Android app computes on the phone:
 
 - **Shooting** (behind-the-shooter clips): shot timing and posts from the sound, puck and net tracking for goal /
@@ -58,6 +59,7 @@ curl http://localhost:8000/jobs/<id>
 | Field | Meaning |
 |---|---|
 | `distance_ft` / `camera_behind_ft` | Shooter to goal line and phone to shooter, for sound timing. Default 20 and 8. |
+| `net_width_in` / `net_height_in` / `post_in` | The net's opening and post thickness. Default regulation (72 × 48, 2⅜ in posts). Home nets vary, and the size scales every distance, speed and placement, so send the real one. Also accepted by `/analyze` and `/net/detect`. |
 | `corners` | Confirmed net corners. Auto-detected if omitted. |
 | `fov_long_deg` / `focal_px` | Lens. Leave out when unknown: tracked speed may then be off 10-15%, so the sound-timed speed is used where there is one. |
 | `capture_fps` | Real capture rate, for slow-motion files saved at a lower playback rate. |
@@ -65,7 +67,8 @@ curl http://localhost:8000/jobs/<id>
 | `annotate` | Also return a PNG with the net, paths and impact points drawn. |
 
 The result has `audio` (what was heard), `vision` (what was tracked, as from `/analyze`) and `shots` (both combined,
-one entry per shot).
+one entry per shot). When tracking found the net, a shot only one of the two noticed is left out (posts excepted)
+and counted in the notes: on a hard floor, stray sounds and the shooter's own movement are common.
 
 `/jobs/technique` fields:
 
@@ -77,6 +80,7 @@ one entry per shot).
 | `mode` | `ai` (Gemini review, the default) or `local` (scores from body angles, no AI). |
 | `ai_fps` | Frames per second Gemini samples. Default 4; cost scales with it. |
 | `ai_clip` | `shots` (send only around the shots body tracking found, the default) or `whole`. |
+| `surface` | Where the player shoots: `SYNTHETIC` (tiles or a shooting pad, the default), `HARD_FLOOR` or `ICE`. Off-ice, the AI judges stance and weight transfer as shooting in shoes and suggests drills that fit at home. |
 
 The result has `analysis`, `pose` and `track` in the Android app's own JSON shapes (`ShotAnalysis`, `PoseSummary`,
 `SavedTrack`), plus `overallScore`, `model` and `rubricVersion`.
@@ -132,6 +136,22 @@ PYTHONPATH=. .venv/bin/python -m slapshot_vision.cli analyze clip.mp4 --out out/
 
 ## Filming requirements
 
-- Tripod; the camera must not move.
-- Whole red frame visible and not hidden behind the shooter.
+- Tripod; the camera must not move. Behind the shooter or beside them both work.
+- Whole net visible and not hidden behind the shooter. Red frames are found automatically; other colours need the
+  corners marked by hand.
 - 120 fps or more with a fast shutter. 30 fps works only when impact sounds are supplied.
+- Enough contrast for the puck. Frames are compared in colour, so a green or orange training puck shows up on grey
+  tiles, but a black puck in front of a black tarp is close to invisible: hang something light behind the net.
+- Flickering LED or fluorescent lights are handled: broad bands of brightness are removed before frames are compared.
+
+## Off-ice and at home
+
+Most sessions are in a basement or garage, so:
+
+- **Net size** is a setting, not an assumption (see above). Measure the inside of the opening.
+- **Stickhandling** on tiles is nearly as loud as a shot. Runs of four or more evenly spaced, equally loud taps
+  (`audio.mark_handling`) are not treated as shots. A shot released in time with the taps and no louder than them
+  would be missed; real recordings should be used to tune `AudioTuning`.
+- **Posts on cheaper nets** may not ring. Tracking still calls them; the sound then just counts as a hit.
+- **Sliding shots** use a no-friction model. On tiles a puck slows a few percent over a basement-length shot, so
+  sliding speeds read slightly low.
