@@ -19,11 +19,18 @@ docker compose up --build
 ```
 
 This starts three containers: `vision` (the HTTP API), `worker` (runs analysis jobs) and `redis` (the job queue).
-Run more workers to analyse several clips at once:
+Set `SLAPSHOT_WORKERS` to analyse several clips at once.
 
-```bash
-docker compose up --build --scale worker=3
-```
+### Dockhand
+
+Deploy it as a Git stack so Dockhand can build the image from the repository:
+
+1. Add the repository (with a GitHub token as the credential if it is private).
+2. Create a stack from it: branch `main`, compose file `service/docker-compose.yml`.
+3. Add the stack variables below, with `SLAPSHOT_API_KEY` and `GEMINI_API_KEY` marked secret.
+4. Deploy, then check `http://<server>:<port>/health`.
+
+Behind a reverse proxy, raise its upload limit (nginx defaults to 1 MB; slo-mo clips are hundreds of MB).
 
 | Variable | Meaning |
 |---|---|
@@ -31,6 +38,7 @@ docker compose up --build --scale worker=3
 | `GEMINI_API_KEY` | Enables AI technique review. The key stays on the server; clients never see it. |
 | `GEMINI_MODEL` | Gemini model, default `gemini-3.8-flash` (same as the app). |
 | `SLAPSHOT_PORT` | Host port for the API, default 8000. |
+| `SLAPSHOT_WORKERS` | Clips analysed at once, default 1. Each worker uses about one CPU core. |
 
 | Endpoint | Purpose |
 |---|---|
