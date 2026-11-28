@@ -16,7 +16,7 @@ from typing import Callable
 
 import cv2
 
-from . import audio, coach, fusion, pipeline, pose, posetrack
+from . import audio, coach, db, fusion, pipeline, pose, posetrack
 from . import geometry as geo
 
 DATA_DIR = os.environ.get("SLAPSHOT_DATA_DIR", "/data")
@@ -51,6 +51,24 @@ def new_job_dir() -> tuple[str, str]:
     return job_id, path
 
 
+def enqueue(kind: str, func, upload, suffix: str, opts: dict, meta: dict | None = None) -> str:
+    """Saves the upload where the workers can read it and queues the job. Returns the job id."""
+    sweep()
+    job_id, folder = new_job_dir()
+    clip = os.path.join(folder, "clip" + suffix)
+    with open(clip, "wb") as f:
+        shutil.copyfileobj(upload, f, length=1024 * 1024)
+    queue().enqueue(
+        func, clip, opts,
+        job_id=job_id,
+        job_timeout=JOB_TIMEOUT_S,
+        result_ttl=KEEP_RESULTS_S,
+        failure_ttl=KEEP_RESULTS_S,
+        meta={"kind": kind, "progress": "Waiting for a worker…", **(meta or {})},
+    )
+    return job_id
+
+
 def sweep(max_age_s: float = KEEP_RESULTS_S) -> None:
     """Deletes upload folders left behind by a worker that died mid-job."""
     root = jobs_dir()
@@ -74,6 +92,8 @@ def _progress(message: str) -> None:
     if job is not None:
         job.meta["progress"] = message
         job.save_meta()
+        if job.meta.get("session_id"):
+            db.set_progress(job.meta["session_id"], message)
 
 
 def _fail(message: str):
@@ -167,8 +187,22 @@ def run_shooting(clip: str, opts: dict) -> dict:
     """
     opts: distance_ft, camera_behind_ft, corners, fov_long_deg, focal_px, capture_fps, track_puck, annotate, net.
     Without fov_long_deg or focal_px the lens is unknown, so sound-timed speeds are preferred where there are any.
+    With session_id (from the web app), the result is also saved to that session.
     """
-    return _run(clip, lambda: _shooting(clip, opts))
+    session_id = opts.get("session_id")
+    try:
+        result = _run(clip, lambda: _shooting(clip, opts))
+    except JobError as e:
+        if session_id:
+            db.fail_shooting(session_id, str(e))
+        raise
+    except Exception:
+        if session_id:
+            db.fail_shooting(session_id, "Analysis failed unexpectedly. Try again.")
+        raise
+    if session_id:
+        db.complete_shooting(session_id, result)
+    return result
 
 
 def _shooting(clip: str, opts: dict) -> dict:

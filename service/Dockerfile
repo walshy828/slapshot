@@ -1,3 +1,11 @@
+# The web app: built once here, then served by the API.
+FROM node:24-alpine AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 # ffmpeg decodes clip audio (and HEVC/.mov video from iPhones). MediaPipe's native library links against EGL/GLES
 # even when it only runs on the CPU.
@@ -18,5 +26,8 @@ RUN mkdir -p /models && curl -fsSL -o /models/pose_landmarker_full.task \
 ENV SLAPSHOT_POSE_MODEL=/models/pose_landmarker_full.task \
     SLAPSHOT_DATA_DIR=/data
 COPY slapshot_vision ./slapshot_vision
+COPY --from=web /web/dist ./web/dist
 EXPOSE 8000
-CMD ["uvicorn", "slapshot_vision.api:app", "--host", "0.0.0.0", "--port", "8000"]
+# Behind a reverse proxy, trust its X-Forwarded-* headers so the app knows it was reached over HTTPS (sign-in
+# cookies are then marked secure) and sees each visitor's address (for the wrong-password limit).
+CMD ["uvicorn", "slapshot_vision.api:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

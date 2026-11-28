@@ -1,7 +1,8 @@
 # SlapShot vision service: HTTP API, analysis workers and the job queue.
 #
 # Settings come from the environment (a .env file next to this one, or the stack's variables in Dockhand):
-#   SLAPSHOT_API_KEY   required X-API-Key header on every request except /health. Set it in production.
+#   SLAPSHOT_PASSWORD  sign-in password for the web app. Falls back to SLAPSHOT_API_KEY.
+#   SLAPSHOT_API_KEY   X-API-Key header for the Android app and scripts. Set one or both in production.
 #   GEMINI_API_KEY     enables AI technique review; the key stays on the server.
 #   GEMINI_MODEL       optional, defaults to the app's model.
 #   SLAPSHOT_PORT      host port for the API, default 8000.
@@ -18,11 +19,13 @@ x-app: &app
   image: slapshot-vision
   environment:
     SLAPSHOT_API_KEY: ${SLAPSHOT_API_KEY:-}
+    SLAPSHOT_PASSWORD: ${SLAPSHOT_PASSWORD:-}
     GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     GEMINI_MODEL: ${GEMINI_MODEL:-}
     REDIS_URL: redis://redis:6379/0
   volumes:
-    # Uploads wait here until a worker picks them up; each is deleted after analysis.
+    # Uploads wait here until a worker picks them up (each is deleted after analysis). Players, sessions and their
+    # pictures are kept here too, so keep this volume.
     - uploads:/data
   depends_on:
     redis:

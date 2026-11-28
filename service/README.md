@@ -12,6 +12,17 @@ same results the Android app computes on the phone:
 Everything runs on this machine except AI review, which sends the clip to Gemini. Uploaded clips are deleted after
 analysis.
 
+## Web app
+
+The server also hosts the SlapShot web app at its own address (for example `https://slapshot.example.com/`). Sign
+in with `SLAPSHOT_PASSWORD`, add players, set the net size and where you shoot, then upload a slo-mo clip: the app
+grabs a frame so you can confirm the net corners, uploads with a progress bar, and shows each shot's call, placement
+and speed with a net chart and the puck paths. Players, settings and sessions are kept in `slapshot.db` on the data
+volume. On iPhone, use Share → Add to Home Screen to open it full screen like an app.
+
+The source is in `web/` (Vite, Preact, TypeScript). The Docker build compiles it; to work on it, run the stack on
+port 8011 and `npm run dev` in `web/`, which proxies API calls to it.
+
 ## Run
 
 ```bash
@@ -27,14 +38,15 @@ Deploy it as a Git stack so Dockhand can build the image from the repository:
 
 1. Add the repository (with a GitHub token as the credential if it is private).
 2. Create a stack from it: branch `main`, compose file `service/docker-compose.yml`.
-3. Add the stack variables below, with `SLAPSHOT_API_KEY` and `GEMINI_API_KEY` marked secret.
+3. Add the stack variables below, with `SLAPSHOT_PASSWORD`, `SLAPSHOT_API_KEY` and `GEMINI_API_KEY` marked secret.
 4. Deploy, then check `http://<server>:<port>/health`.
 
 Behind a reverse proxy, raise its upload limit (nginx defaults to 1 MB; slo-mo clips are hundreds of MB).
 
 | Variable | Meaning |
 |---|---|
-| `SLAPSHOT_API_KEY` | Require this `X-API-Key` header on every request except `/health`. |
+| `SLAPSHOT_PASSWORD` | The web app's sign-in password. Falls back to `SLAPSHOT_API_KEY`. |
+| `SLAPSHOT_API_KEY` | `X-API-Key` header for the Android app and scripts. With a password or key set, every request except `/health` needs the key or a signed-in browser. |
 | `GEMINI_API_KEY` | Enables AI technique review. The key stays on the server; clients never see it. |
 | `GEMINI_MODEL` | Gemini model, default `gemini-3.8-flash` (same as the app). |
 | `SLAPSHOT_PORT` | Host port for the API, default 8000. |

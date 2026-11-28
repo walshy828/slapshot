@@ -490,8 +490,10 @@ def api(tmp_path, monkeypatch):
     from slapshot_vision.api import app
 
     monkeypatch.setattr(jobs, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SLAPSHOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(jobs, "_queue", Queue(jobs.QUEUE_NAME, connection=fakeredis.FakeRedis(), is_async=False))
     monkeypatch.delenv("SLAPSHOT_API_KEY", raising=False)
+    monkeypatch.delenv("SLAPSHOT_PASSWORD", raising=False)
     return TestClient(app)
 
 
@@ -581,6 +583,11 @@ def test_job_can_be_cancelled(api, monkeypatch):
     assert api.delete(f"/jobs/{job_id}").status_code == 204
     assert api.get(f"/jobs/{job_id}").status_code == 404
     assert not os.path.exists(os.path.join(jobs.jobs_dir(), job_id))
+
+
+def test_home_serves_the_web_app_or_the_api_page(api):
+    r = api.get("/", follow_redirects=False)
+    assert (r.status_code == 307 and r.headers["location"] == "/docs") or (r.status_code == 200 and "<html" in r.text.lower())
 
 
 def test_health_reports_what_is_set_up(api, monkeypatch):

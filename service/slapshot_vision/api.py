@@ -9,20 +9,23 @@ import tempfile
 
 import cv2
 import numpy as np
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Security, UploadFile
+from fastapi.security import APIKeyHeader
 
-from . import coach, jobs, pipeline, posetrack
+from . import auth, coach, jobs, pipeline, posetrack, web
 from . import geometry as geo
 from .net_detect import detect_net
 
 app = FastAPI(title="SlapShot vision", version=pipeline.VERSION)
+app.include_router(web.router)
 
 
-def check_key(x_api_key: str | None = Header(default=None)) -> None:
-    """If SLAPSHOT_API_KEY is set, callers must send it as the X-API-Key header."""
-    want = os.environ.get("SLAPSHOT_API_KEY")
-    if want and x_api_key != want:
-        raise HTTPException(401, "Wrong or missing API key.")
+_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False, description="The server's SLAPSHOT_API_KEY.")
+
+
+def check_key(request: Request, _key: str | None = Security(_KEY_HEADER)) -> None:
+    """The X-API-Key header, or the web app's sign-in cookie. Open when no key or password is configured."""
+    auth.require(request)
 
 
 def _suffix(upload: UploadFile) -> str:
@@ -150,20 +153,7 @@ _RQ_STATUS = {
 
 
 def _enqueue(kind: str, func, video: UploadFile, opts: dict) -> dict:
-    jobs.sweep()
-    job_id, folder = jobs.new_job_dir()
-    clip = os.path.join(folder, "clip" + _suffix(video))
-    with open(clip, "wb") as f:
-        shutil.copyfileobj(video.file, f)
-    jobs.queue().enqueue(
-        func, clip, opts,
-        job_id=job_id,
-        job_timeout=jobs.JOB_TIMEOUT_S,
-        result_ttl=jobs.KEEP_RESULTS_S,
-        failure_ttl=jobs.KEEP_RESULTS_S,
-        meta={"kind": kind, "progress": "Waiting for a worker…"},
-    )
-    return job_view(job_id)
+    return job_view(jobs.enqueue(kind, func, video.file, _suffix(video), opts))
 
 
 def _fetch(job_id: str):
@@ -276,3 +266,20 @@ def job_cancel(job_id: str) -> None:
         send_stop_job_command(jobs.queue().connection, job.id)
     job.delete()
     shutil.rmtree(os.path.join(jobs.jobs_dir(), os.path.basename(job_id)), ignore_errors=True)
+
+
+# --- the web app ----------------------------------------------------------------------------------------------
+# Built into web/dist by the Dockerfile. Mounted last so every API route above takes precedence.
+
+WEB_DIR = os.environ.get("SLAPSHOT_WEB_DIR", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "dist"))
+if os.path.isdir(WEB_DIR):
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+else:
+    from fastapi.responses import RedirectResponse
+
+    @app.get("/", include_in_schema=False)
+    def home() -> RedirectResponse:
+        """No web app built here: send people to the interactive API page."""
+        return RedirectResponse("/docs")
