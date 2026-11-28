@@ -10,6 +10,7 @@ import base64
 import logging
 import os
 import shutil
+import subprocess
 import time
 import uuid
 from typing import Callable
@@ -127,7 +128,7 @@ def run_technique(clip: str, opts: dict) -> dict:
     """
     session_id = opts.get("session_id")
     try:
-        result = _run(clip, lambda: _technique(clip, opts))
+        result = _run(clip, lambda: _with_replay(clip, session_id, _technique(clip, opts)))
     except JobError as e:
         if session_id:
             db.fail_technique(session_id, str(e))
@@ -138,6 +139,30 @@ def run_technique(clip: str, opts: dict) -> dict:
         raise
     if session_id:
         db.complete_technique(session_id, result)
+    return result
+
+
+def _with_replay(clip: str, session_id: int | None, result: dict) -> dict:
+    """Keeps a copy of a web app technique clip, with the skeleton track, so it can be replayed with the overlay.
+
+    The copy is H.264 at up to 720p without sound: iPhone HEVC doesn't play in most browsers, and it keeps the copy
+    small. The track's coordinates are fractions of the upright frame, so they line up with it at any size.
+    """
+    if not session_id or not result.get("track"):
+        return result
+    _progress("Saving the replay…")
+    name = f"technique_{session_id}.mp4"
+    out = os.path.join(db.media_dir(), name)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", clip, "-an", "-vf", "scale='trunc(min(1,720/min(iw,ih))*iw/2)*2':-2",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
+            check=True, capture_output=True, timeout=600,
+        )
+        result["video"] = name
+    except (subprocess.SubprocessError, OSError) as e:
+        log.warning("Couldn't save the replay: %s", e)
+        result.setdefault("notes", []).append("The replay video couldn't be saved; the scores are unaffected.")
     return result
 
 

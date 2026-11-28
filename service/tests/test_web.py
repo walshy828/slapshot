@@ -264,3 +264,47 @@ def test_reference_has_every_category_and_metric(web):
     assert all(c["watch"]["WRIST"].startswith("https://www.youtube.com/") for c in ref["categories"])
     assert {m["key"] for m in ref["metrics"]} >= {"back_knee_load", "weight_shift"}
     assert "ice" not in " ".join(" ".join(c["checkpoints"]["SLAP"]) for c in ref["categories"])
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_technique_replay_is_kept_and_streams(web, monkeypatch, tmp_path):
+    _fake_pose(monkeypatch)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    clip = str(tmp_path / "IMG_0002.MOV")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=30:duration=2",
+                    "-c:v", "libx264", clip], check=True)
+    sign_in(web)
+    player = web.post("/api/players", json={**PLAYER, "shoots": "RIGHT"}).json()
+    with open(clip, "rb") as f:
+        r = web.post("/api/technique", data={"playerId": str(player["id"])}, files={"video": ("IMG_0002.MOV", f)})
+    t = web.get(f"/api/technique/{r.json()['id']}").json()
+    assert t["video"] == f"technique_{t['id']}.mp4"
+    track = t["result"]["track"]
+    assert len(track["frames"]) == 81 and len(track["frames"][0]["xy"]) == 66 and len(track["shots"]) == 2
+    # Browsers stream video with byte ranges; Safari won't play it otherwise.
+    part = web.get(f"/api/media/{t['video']}", headers={"Range": "bytes=0-99"})
+    assert part.status_code == 206 and len(part.content) == 100
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,height",
+                            "-of", "csv=p=0", os.path.join(os.environ["SLAPSHOT_DATA_DIR"], "media", t["video"])],
+                           capture_output=True, text=True).stdout.strip()
+    assert probe == "h264,720"  # small enough to stream, playable in every browser
+    web.delete(f"/api/technique/{t['id']}")
+    assert web.get(f"/api/media/{t['video']}").status_code == 404
+
+
+def test_media_can_live_in_its_own_folder(web, monkeypatch, tmp_path):
+    from slapshot_vision import db
+
+    sign_in(web)
+    old = os.path.join(os.environ["SLAPSHOT_DATA_DIR"], "media")
+    os.makedirs(old, exist_ok=True)
+    with open(os.path.join(old, "shooting_1.png"), "wb") as f:
+        f.write(b"\x89PNG old")
+    chosen = tmp_path / "nas"
+    monkeypatch.setenv("SLAPSHOT_MEDIA_DIR", str(chosen))
+    assert db.media_dir() == str(chosen) and chosen.is_dir()
+    (chosen / "technique_2.mp4").write_bytes(b"video")
+    # New files come from the chosen folder; files kept before it was set are still found.
+    assert web.get("/api/media/technique_2.mp4").content == b"video"
+    assert web.get("/api/media/shooting_1.png").content == b"\x89PNG old"
+    assert web.get("/api/media/../secret.key").status_code == 404

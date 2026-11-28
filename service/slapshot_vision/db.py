@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS technique_sessions (
     surface TEXT NOT NULL,
     overall REAL,
     model TEXT,
-    result TEXT                        -- JSON: analysis, pose summary, notes
+    result TEXT,                       -- JSON: analysis, pose summary, skeleton track, notes
+    video TEXT                         -- file name of the replay copy, under media/
 );
 CREATE INDEX IF NOT EXISTS technique_by_player ON technique_sessions(player_id, created_at);
 CREATE TABLE IF NOT EXISTS settings (
@@ -83,9 +84,22 @@ def data_dir() -> str:
 
 
 def media_dir() -> str:
-    path = os.path.join(data_dir(), "media")
+    """Where kept videos and pictures go: SLAPSHOT_MEDIA_DIR (a folder the stack mounts wherever you choose), or
+    media/ on the data volume."""
+    path = os.environ.get("SLAPSHOT_MEDIA_DIR", "").strip() or os.path.join(data_dir(), "media")
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def media_path(name: str) -> str | None:
+    """A kept file by name, or None. Also looks in the data volume's media/ folder, where files were kept before a
+    separate media folder could be chosen."""
+    name = os.path.basename(name)
+    for folder in dict.fromkeys([media_dir(), os.path.join(data_dir(), "media")]):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 @contextmanager
@@ -143,6 +157,8 @@ def save_player(data: dict, player_id: int | None = None) -> dict:
 def delete_player(player_id: int) -> None:
     for s in list_shooting(player_id):
         _remove_image(s.get("image"))
+    for t in list_technique(player_id):
+        _remove_image(t.get("video"))
     with connect() as con:
         con.execute("DELETE FROM players WHERE id = ?", (player_id,))
 
@@ -260,10 +276,12 @@ def delete_shooting(session_id: int) -> None:
 
 def _remove_image(name: str | None) -> None:
     if name:
-        try:
-            os.remove(os.path.join(media_dir(), os.path.basename(name)))
-        except FileNotFoundError:
-            pass
+        path = media_path(name)
+        if path:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
 
 
 # --- technique sessions -------------------------------------------------------------------------------------
@@ -275,6 +293,7 @@ def _technique(row: sqlite3.Row, full: bool = False) -> dict:
         "id": row["id"], "playerId": row["player_id"], "createdAt": row["created_at"], "status": row["status"],
         "jobId": row["job_id"], "error": row["error"], "progress": row["progress"], "shotType": row["shot_type"],
         "mode": row["mode"], "surface": row["surface"], "overall": row["overall"], "model": row["model"],
+        "video": row["video"],
         # Enough for lists and trend charts without the whole report.
         "videoUsable": analysis.get("videoUsable"),
         "shotsDetected": analysis.get("shotsDetected"),
@@ -318,8 +337,8 @@ def complete_technique(session_id: int, result: dict) -> None:
     with connect() as con:
         con.execute(
             """UPDATE technique_sessions SET status = 'done', progress = NULL, error = NULL, result = ?, overall = ?,
-               model = ? WHERE id = ?""",
-            (json.dumps(result), result.get("overallScore") if usable else None, result.get("model"), session_id),
+               model = ?, video = ? WHERE id = ?""",
+            (json.dumps(result), result.get("overallScore") if usable else None, result.get("model"), result.get("video"), session_id),
         )
 
 
@@ -329,6 +348,9 @@ def fail_technique(session_id: int, error: str) -> None:
 
 
 def delete_technique(session_id: int) -> None:
+    t = get_technique(session_id, full=False)
+    if t:
+        _remove_image(t.get("video"))
     with connect() as con:
         con.execute("DELETE FROM technique_sessions WHERE id = ?", (session_id,))
 

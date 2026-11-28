@@ -7,6 +7,8 @@
 #   GEMINI_MODEL       optional, defaults to the app's model.
 #   SLAPSHOT_PORT      host port for the API, default 8000.
 #   SLAPSHOT_WORKERS   clips analysed at once, default 1. Each worker uses about one CPU core.
+#   SLAPSHOT_MEDIA_PATH  host folder for kept videos and pictures (technique replays, shooting stills), for example
+#                      /mnt/nas/slapshot. Default: a Docker volume named slapshot-media.
 
 x-logging: &logging
   driver: json-file
@@ -23,10 +25,13 @@ x-app: &app
     GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     GEMINI_MODEL: ${GEMINI_MODEL:-}
     REDIS_URL: redis://redis:6379/0
+    SLAPSHOT_MEDIA_DIR: /media
   volumes:
-    # Uploads wait here until a worker picks them up (each is deleted after analysis). Players, sessions and their
-    # pictures are kept here too, so keep this volume.
+    # Uploads wait here until a worker picks them up (each is deleted after analysis). The players and sessions
+    # database is kept here too, so keep this volume.
     - uploads:/data
+    # Kept videos and pictures, wherever SLAPSHOT_MEDIA_PATH points.
+    - ${SLAPSHOT_MEDIA_PATH:-slapshot-media}:/media
   depends_on:
     redis:
       condition: service_healthy
@@ -67,3 +72,4 @@ services:
 
 volumes:
   uploads:
+  slapshot-media:

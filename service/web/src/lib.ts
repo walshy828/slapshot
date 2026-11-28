@@ -119,7 +119,12 @@ export function fmtMetric(key: string, v: number): string {
   return `${Math.round(v)}°`;
 }
 
-export const signed = (v: number, digits = 1) => `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v).toFixed(digits)}`;
+/** "+0.6", "−2", or "±0.0" when the change rounds to nothing. */
+export function signed(v: number, digits = 1): string {
+  const text = Math.abs(v).toFixed(digits);
+  if (Number(text) === 0) return `±${text}`;
+  return `${v > 0 ? "+" : "−"}${text}`;
+}
 export const deltaClass = (v: number, threshold = 0.2) => (v > threshold ? "good" : v < -threshold ? "bad" : "");
 
 /** The app's trend rule: the later half's average against the earlier half's, needing at least 3 sessions. */

@@ -17,8 +17,16 @@ analysis.
 The server also hosts the SlapShot web app at its own address (for example `https://slapshot.example.com/`). Sign
 in with `SLAPSHOT_PASSWORD`, add players, set the net size and where you shoot, then upload a slo-mo clip: the app
 grabs a frame so you can confirm the net corners, uploads with a progress bar, and shows each shot's call, placement
-and speed with a net chart and the puck paths. Players, settings and sessions are kept in `slapshot.db` on the data
-volume. On iPhone, use Share → Add to Home Screen to open it full screen like an app.
+and speed with a net chart and the puck paths.
+
+Technique checks take a side-view clip of a wrist, snap or slap shot and give a scored report: an overall score,
+what to work on with drills and checkpoints, each part of the shot scored, body angles against target ranges, and a
+replay of the clip with the tracked skeleton and live knee-bend bars. The replay copy (H.264, up to 720p, no sound)
+is kept in the media folder (`SLAPSHOT_MEDIA_PATH`); the original upload is deleted. Progress shows accuracy, speed and technique trends, shooting
+patterns, and any two sessions side by side.
+
+Players, settings and sessions are kept in `slapshot.db` on the data volume. On iPhone, use Share → Add to Home
+Screen to open it full screen like an app.
 
 The source is in `web/` (Vite, Preact, TypeScript). The Docker build compiles it; to work on it, run the stack on
 port 8011 and `npm run dev` in `web/`, which proxies API calls to it.
@@ -51,6 +59,7 @@ Behind a reverse proxy, raise its upload limit (nginx defaults to 1 MB; slo-mo c
 | `GEMINI_MODEL` | Gemini model, default `gemini-3.8-flash` (same as the app). |
 | `SLAPSHOT_PORT` | Host port for the API, default 8000. |
 | `SLAPSHOT_WORKERS` | Clips analysed at once, default 1. Each worker uses about one CPU core. |
+| `SLAPSHOT_MEDIA_PATH` | Host folder for kept videos and pictures (technique replays, shooting stills), for example a NAS share like `/mnt/nas/slapshot`. Default: a Docker volume named `slapshot-media`. Uploads waiting for analysis stay on the data volume and are deleted once analysed. |
 
 | Endpoint | Purpose |
 |---|---|

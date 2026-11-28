@@ -124,9 +124,19 @@ export interface TechniqueSession {
       recommendations: Recommendation[];
     };
     pose: PoseSummary | null;
+    track: PoseTrack | null;
     notes: string[];
     rubricVersion: number;
   } | null;
+  /** Replay copy of the clip, under /api/media. */
+  video: string | null;
+}
+
+/** The skeleton per frame: image x/y × 1000 for 33 landmarks (-1 when hidden), plus both knee bends in degrees. */
+export interface PoseTrack {
+  aspect: number;
+  shots: { releaseMs: number; loadMs: number; finishMs: number }[];
+  frames: { t: number; xy: number[]; frontKnee: number; backKnee: number }[];
 }
 
 export interface Reference {

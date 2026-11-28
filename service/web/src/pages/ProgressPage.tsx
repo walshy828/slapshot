@@ -71,7 +71,9 @@ function Shooting({ p }: { p: Progress }) {
         <div class="card">
           <h3>Shot speed</h3>
           <div class={`tag ${trendClass(s.speedTrend)}`}>{TREND_LABEL[s.speedTrend]}</div>
-          <LineChart values={speeds} min={0} format={(v) => `${Math.round(v)} mph`} />
+          {/* Starts 10 mph under the slowest session, so changes of a few mph show. */}
+          <LineChart values={speeds} min={Math.max(0, Math.floor(Math.min(...speeds) / 10) * 10 - 10)} max={Math.ceil(Math.max(...speeds) / 10) * 10 + 5}
+            format={(v) => `${Math.round(v)} mph`} />
           <p class="hint">Average per session · latest {mph(speeds[speeds.length - 1])} mph · fastest shot {mph(fastest)} mph.</p>
         </div>
       )}

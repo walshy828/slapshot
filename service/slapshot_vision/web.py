@@ -228,8 +228,8 @@ def delete_shooting(session_id: int) -> None:
 
 @router.get("/media/{name}", dependencies=signed_in)
 def media(name: str) -> FileResponse:
-    path = os.path.join(db.media_dir(), os.path.basename(name))
-    if not os.path.isfile(path):
+    path = db.media_path(name)
+    if path is None:
         raise HTTPException(404, "Not found.")
     return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
 

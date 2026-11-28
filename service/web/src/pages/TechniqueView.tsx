@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Reference, type ShotType, type TechniqueSession } from "../api";
+import { api, mediaUrl, type Player, type Reference, type ShotType, type TechniqueSession } from "../api";
 import { ScoreRing } from "../components/Charts";
+import { PoseReplay } from "../components/PoseReplay";
 import { TopBar } from "../components/TopBar";
 import { deltaClass, fmtDate, fmtMetric, go, scoreColor, shotLabel, signed, verdict } from "../lib";
 
@@ -8,6 +9,7 @@ export function TechniqueView({ id }: { id: number }) {
   const [t, setT] = useState<TechniqueSession | null>(null);
   const [previous, setPrevious] = useState<TechniqueSession | null>(null);
   const [ref, setRef] = useState<Reference | null>(null);
+  const [player, setPlayer] = useState<Player | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -16,10 +18,12 @@ export function TechniqueView({ id }: { id: number }) {
       api.technique(id).then((x) => {
         setT(x);
         if (x.status === "processing") timer = window.setTimeout(load, 2000);
-        else if (x.status === "done")
+        else if (x.status === "done") {
+          api.player(x.playerId).then(setPlayer, () => {});
           api.techniqueSessions(x.playerId).then((all) =>
             setPrevious(all.find((o) => o.shotType === x.shotType && o.status === "done" && o.overall != null && o.createdAt < x.createdAt) ?? null),
           );
+        }
       }, (e) => setError(e.message));
     load();
     api.reference().then(setRef, () => {});
@@ -75,6 +79,12 @@ export function TechniqueView({ id }: { id: number }) {
           <h3>This clip couldn't be scored</h3>
           <p>{a.videoIssue || "The player, stick or shots weren't clear enough."}</p>
           {t.result.notes.map((n) => <div class="notice">{n}</div>)}
+          {t.video && t.result.track && player && (
+            <>
+              <p class="hint">The replay shows what body tracking saw, which can help you reframe the next clip.</p>
+              <PoseReplay src={mediaUrl(t.video)} track={t.result.track} shoots={player.shoots} shotType={t.shotType} ref_={ref} />
+            </>
+          )}
           <div class="stack" style={{ marginTop: 12 }}>
             <button class="btn" onClick={() => go("/technique/new")}>Try another clip</button>
             <button class="btn danger" onClick={remove}>Delete</button>
@@ -109,6 +119,13 @@ export function TechniqueView({ id }: { id: number }) {
       </div>
 
       {t.result.notes.map((n) => <div class="notice">{n}</div>)}
+
+      {t.video && t.result.track && player && (
+        <div class="card">
+          <h3>Replay</h3>
+          <PoseReplay src={mediaUrl(t.video)} track={t.result.track} shoots={player.shoots} shotType={t.shotType} ref_={ref} />
+        </div>
+      )}
 
       {a.recommendations.length > 0 && (
         <div class="card">

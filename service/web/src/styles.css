@@ -168,3 +168,5 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--ice); outli
 .scroll-x { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
 .scroll-x::-webkit-scrollbar { display: none; }
 .scroll-x .chip { flex: none; }
+.tag.good { color: var(--goal); }
+.tag.bad { color: var(--miss); }
