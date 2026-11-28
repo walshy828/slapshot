@@ -84,6 +84,80 @@ export interface ShootingSession {
   } | null;
 }
 
+export type ShotType = "WRIST" | "SNAP" | "SLAP";
+export type Trend = "IMPROVING" | "FLAT" | "DECLINING" | "NOT_ENOUGH_DATA";
+
+export interface CategoryResult { key: string; score: number; note: string }
+export interface Recommendation { priority: number; text: string; drill: string; categoryKey: string }
+export interface PoseSummary {
+  framesAnalyzed: number;
+  framesWithPlayer: number;
+  shots: { releaseMs: number; loadMs: number; finishMs: number; metrics: Record<string, number> }[];
+  metrics: Record<string, number>;
+}
+
+export interface TechniqueSession {
+  id: number;
+  playerId: number;
+  createdAt: number;
+  status: "processing" | "done" | "failed";
+  error: string | null;
+  progress: string | null;
+  shotType: ShotType;
+  mode: "ai" | "local";
+  surface: Surface;
+  overall: number | null;
+  model: string | null;
+  videoUsable: boolean | null;
+  shotsDetected: number | null;
+  categories: Record<string, number>;
+  result?: {
+    analysis: {
+      videoUsable: boolean;
+      videoIssue: string;
+      shotsDetected: number;
+      summary: string;
+      shots: { index: number; score: number; note: string }[];
+      categories: CategoryResult[];
+      strengths: string[];
+      weaknesses: string[];
+      recommendations: Recommendation[];
+    };
+    pose: PoseSummary | null;
+    notes: string[];
+    rubricVersion: number;
+  } | null;
+}
+
+export interface Reference {
+  categories: { key: string; label: string; criteria: string; checkpoints: Record<ShotType, string[]>; watch: Record<ShotType, string> }[];
+  metrics: { key: string; label: string; unit: string; explain: string; ranges: Record<ShotType, [number, number]> }[];
+}
+
+export interface ShootingPoint {
+  id: number;
+  createdAt: number;
+  shots: number | null;
+  goals: number | null;
+  posts: number | null;
+  misses: number | null;
+  avgMph: number | null;
+  maxMph: number | null;
+  scoredPct: number | null;
+}
+
+export interface Progress {
+  shooting: {
+    sessions: ShootingPoint[];
+    accuracyTrend: Trend;
+    speedTrend: Trend;
+    summary: { tracked: number; goals: number; scoringPct: number | null; avgMph: number | null; tips: string[]; minShots: number };
+    recentShots: Shot[];
+    net: { width_in: number; height_in: number };
+  };
+  technique: { sessions: TechniqueSession[]; trends: Record<ShotType, Trend> };
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -143,6 +217,24 @@ export const api = {
   sessions: (playerId: number) => request<ShootingSession[]>("GET", `/api/players/${playerId}/shooting`),
   session: (id: number) => request<ShootingSession>("GET", `/api/shooting/${id}`),
   deleteSession: (id: number) => request<void>("DELETE", `/api/shooting/${id}`),
+  techniqueSessions: (playerId: number) => request<TechniqueSession[]>("GET", `/api/players/${playerId}/technique`),
+  technique: (id: number) => request<TechniqueSession>("GET", `/api/technique/${id}`),
+  deleteTechnique: (id: number) => request<void>("DELETE", `/api/technique/${id}`),
+  progress: (playerId: number) => request<Progress>("GET", `/api/players/${playerId}/progress`),
+  reference: (() => {
+    let cached: Promise<Reference> | null = null;
+    return () => (cached ??= request<Reference>("GET", "/api/reference").catch((e) => { cached = null; throw e; }));
+  })(),
+
+  /** Uploads a side-view clip for a technique check, with progress. */
+  uploadTechnique(file: File, playerId: number, shotType: ShotType, mode: "ai" | "local" | null, onProgress: (f: number) => void) {
+    const form = new FormData();
+    form.append("video", file, file.name || "clip.mov");
+    form.append("playerId", String(playerId));
+    form.append("shotType", shotType);
+    if (mode) form.append("mode", mode);
+    return upload<TechniqueSession>("/api/technique", form, onProgress);
+  },
 
   /** Net corners proposed from one still frame, or null when no net was found. */
   async detectNet(still: Blob, s: Settings): Promise<number[] | null> {
@@ -155,32 +247,37 @@ export const api = {
     return r.found && r.corners ? r.corners.split(",").map(Number) : null;
   },
 
-  /** Uploads a clip with progress (fetch can't report upload progress), returning the new session. */
+  /** Uploads a behind-the-shooter clip with progress, returning the new session. */
   uploadShooting(file: File, playerId: number, corners: number[] | null, onProgress: (fraction: number) => void) {
-    return new Promise<ShootingSession>((resolve, reject) => {
-      const form = new FormData();
-      form.append("video", file, file.name || "clip.mov");
-      form.append("playerId", String(playerId));
-      if (corners) form.append("corners", corners.map((v) => v.toFixed(4)).join(","));
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/shooting");
-      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
-      xhr.onload = () => {
-        let data: any = null;
-        try {
-          data = JSON.parse(xhr.responseText);
-        } catch {
-          /* not JSON */
-        }
-        if (xhr.status === 202) return resolve(data as ShootingSession);
-        if (xhr.status === 401) onSignedOut();
-        if (xhr.status === 413) return reject(new ApiError("The clip is too big for the server's upload limit (raise client_max_body_size in the proxy).", 413));
-        reject(new ApiError(typeof data?.detail === "string" ? data.detail : `Upload failed (${xhr.status}).`, xhr.status));
-      };
-      xhr.onerror = () => reject(new ApiError("The upload was interrupted. Check your connection and try again.", 0));
-      xhr.send(form);
-    });
+    const form = new FormData();
+    form.append("video", file, file.name || "clip.mov");
+    form.append("playerId", String(playerId));
+    if (corners) form.append("corners", corners.map((v) => v.toFixed(4)).join(","));
+    return upload<ShootingSession>("/api/shooting", form, onProgress);
   },
 };
+
+/** POSTs a form with upload progress (fetch can't report it). */
+function upload<T>(path: string, form: FormData, onProgress: (fraction: number) => void) {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data: any = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (xhr.status === 202) return resolve(data as T);
+      if (xhr.status === 401) onSignedOut();
+      if (xhr.status === 413) return reject(new ApiError("The clip is too big for the server's upload limit (raise client_max_body_size in the proxy).", 413));
+      reject(new ApiError(typeof data?.detail === "string" ? data.detail : `Upload failed (${xhr.status}).`, xhr.status));
+    };
+    xhr.onerror = () => reject(new ApiError("The upload was interrupted. Check your connection and try again.", 0));
+    xhr.send(form);
+  });
+}
 
 export const mediaUrl = (name: string) => `/api/media/${encodeURIComponent(name)}`;

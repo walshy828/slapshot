@@ -174,3 +174,93 @@ def test_unknown_player_or_bad_corners_are_refused(web):
     p = web.post("/api/players", json=PLAYER).json()
     r = web.post("/api/shooting", data={"playerId": str(p["id"]), "corners": "1,2"}, files={"video": ("c.mp4", b"\0")})
     assert r.status_code == 422
+
+
+# --- technique checks and progress --------------------------------------------------------------------------
+
+def _fake_pose(monkeypatch):
+    from slapshot_vision import posetrack
+    from test_jobs import synthetic_clip
+
+    monkeypatch.setattr(posetrack, "available", lambda: True)
+    monkeypatch.setattr(posetrack, "track", lambda path, on_progress: (synthetic_clip(), 1.0))
+
+
+def test_technique_check_without_ai_is_saved(web, monkeypatch):
+    _fake_pose(monkeypatch)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    sign_in(web)
+    player = web.post("/api/players", json={**PLAYER, "shoots": "RIGHT"}).json()
+    # No Gemini key: the review falls back to body angles on its own.
+    r = web.post("/api/technique", data={"playerId": str(player["id"]), "shotType": "wrist"}, files={"video": ("c.mov", b"\0" * 10)})
+    assert r.status_code == 202, r.text
+    t = web.get(f"/api/technique/{r.json()['id']}").json()
+    assert t["status"] == "done" and t["mode"] == "local" and t["shotType"] == "WRIST" and t["surface"] == "SYNTHETIC"
+    assert t["overall"] is not None and set(t["categories"]) == {"stance_balance", "weight_transfer", "rotation"}
+    assert [s["releaseMs"] for s in t["result"]["pose"]["shots"]] == [1000, 3000]
+    listed = web.get(f"/api/players/{player['id']}/technique").json()
+    assert [x["id"] for x in listed] == [t["id"]] and "result" not in listed[0]
+    assert web.post("/api/technique", data={"playerId": str(player["id"]), "mode": "ai"}, files={"video": ("c.mov", b"\0")}).status_code == 422
+    assert web.delete(f"/api/technique/{t['id']}").status_code == 204
+    assert web.get(f"/api/technique/{t['id']}").status_code == 404
+
+
+def test_technique_check_with_ai_uses_the_surface(web, monkeypatch):
+    from slapshot_vision import coach
+    from test_jobs import ANSWER, fake_gemini
+
+    _fake_pose(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "key")
+    seen: list = []
+    real = coach.Gemini.__init__
+    monkeypatch.setattr(coach.Gemini, "__init__", lambda self, *a, **k: real(self, *a, **{**k, "client": fake_gemini(ANSWER, seen), "poll_s": 0}))
+    prompts: list = []
+    real_prompt = coach.prompt
+    monkeypatch.setattr(coach, "prompt", lambda *a, **k: prompts.append(real_prompt(*a, **k)) or prompts[-1])
+    sign_in(web)
+    s = web.get("/api/settings").json()
+    web.put("/api/settings", json={**s, "surface": "HARD_FLOOR"})
+    player = web.post("/api/players", json={**PLAYER, "shoots": "RIGHT"}).json()
+    r = web.post("/api/technique", data={"playerId": str(player["id"]), "shotType": "SNAP"}, files={"video": ("c.mov", b"\0" * 10)})
+    t = web.get(f"/api/technique/{r.json()['id']}").json()
+    assert t["status"] == "done" and t["mode"] == "ai" and t["overall"] == pytest.approx(7.5)
+    assert t["result"]["analysis"]["summary"] == "Nice shots."
+    assert "concrete, wood or garage floor" in prompts[0]
+
+
+def _done_shooting(player_id, shots, net=(54.0, 44.0)):
+    from slapshot_vision import db
+
+    s = db.create_shooting(player_id, {"net": {"width_in": net[0], "height_in": net[1], "post_in": 1.5}})
+    full = [{"number": i + 1, "call": c, "miss": m, "netXIn": x, "netYIn": y, "mph": v} for i, (c, m, x, y, v) in enumerate(shots)]
+    db.complete_shooting(s["id"], {"shots": full, "vision": {"camera": {}}, "audio": {"notes": []}})
+    return s["id"]
+
+
+def test_progress_shows_trends_and_patterns(web):
+    sign_in(web)
+    player = web.post("/api/players", json=PLAYER).json()
+    goal_left = ("GOAL", None, 6.0, 30.0, 40.0)
+    miss_high = ("MISS", "HIGH", 20.0, -5.0, 52.0)
+    # Three sessions: accuracy climbs from 25% to 75%, and most misses sail high.
+    _done_shooting(player["id"], [goal_left, miss_high, miss_high, miss_high])
+    _done_shooting(player["id"], [goal_left, goal_left, miss_high, miss_high])
+    _done_shooting(player["id"], [goal_left, goal_left, goal_left, miss_high])
+    p = web.get(f"/api/players/{player['id']}/progress").json()
+    sh = p["shooting"]
+    assert [x["scoredPct"] for x in sh["sessions"]] == [25.0, 50.0, 75.0]
+    assert sh["accuracyTrend"] == "IMPROVING"
+    assert sh["summary"]["tracked"] == 12 and sh["summary"]["scoringPct"] == 50
+    tips = " ".join(sh["summary"]["tips"])
+    assert "go over the net" in tips and "left side" in tips and "top third" in tips
+    assert len(sh["recentShots"]) == 12 and sh["net"]["width_in"] == 54.0
+    assert p["technique"] == {"sessions": [], "trends": {"WRIST": "NOT_ENOUGH_DATA", "SNAP": "NOT_ENOUGH_DATA", "SLAP": "NOT_ENOUGH_DATA"}}
+
+
+def test_reference_has_every_category_and_metric(web):
+    sign_in(web)
+    ref = web.get("/api/reference").json()
+    assert len(ref["categories"]) == 7 and all(c["checkpoints"]["SLAP"] for c in ref["categories"])
+    assert all(c["watch"]["WRIST"].startswith("https://www.youtube.com/") for c in ref["categories"])
+    assert {m["key"] for m in ref["metrics"]} >= {"back_knee_load", "weight_shift"}
+    assert "ice" not in " ".join(" ".join(c["checkpoints"]["SLAP"]) for c in ref["categories"])

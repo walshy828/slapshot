@@ -1,12 +1,14 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Player, type ShootingSession } from "../api";
+import { api, type Player, type ShootingSession, type TechniqueSession } from "../api";
 import { TopBar } from "../components/TopBar";
-import { activePlayerId, fmtDate, go, mph, setActivePlayerId } from "../lib";
+import { activePlayerId, fmtDate, go, mph, scoreColor, setActivePlayerId, shotLabel, verdict } from "../lib";
+
+type Entry = { kind: "shooting"; s: ShootingSession } | { kind: "technique"; s: TechniqueSession };
 
 export function Home() {
   const [players, setPlayers] = useState<Player[] | null>(null);
   const [playerId, setPlayerId] = useState<number | null>(activePlayerId());
-  const [sessions, setSessions] = useState<ShootingSession[] | null>(null);
+  const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -21,12 +23,16 @@ export function Home() {
     if (!playerId) return;
     let timer: number | undefined;
     const load = () =>
-      api.sessions(playerId).then((s) => {
-        setSessions(s);
+      Promise.all([api.sessions(playerId), api.techniqueSessions(playerId)]).then(([sh, te]) => {
+        const all: Entry[] = [
+          ...sh.map((s) => ({ kind: "shooting" as const, s })),
+          ...te.map((s) => ({ kind: "technique" as const, s })),
+        ].sort((x, y) => y.s.createdAt - x.s.createdAt);
+        setEntries(all);
         // Keep the list fresh while anything is still being analysed.
-        if (s.some((x) => x.status === "processing")) timer = window.setTimeout(load, 4000);
+        if (all.some((e) => e.s.status === "processing")) timer = window.setTimeout(load, 4000);
       }, (e) => setError(e.message));
-    setSessions(null);
+    setEntries(null);
     load();
     return () => clearTimeout(timer);
   }, [playerId]);
@@ -74,36 +80,42 @@ export function Home() {
       </div>
 
       <div class="hero">
-        <div class="eyebrow">Shooting session</div>
-        <h2>Where did every shot go?</h2>
-        <p class="hint" style={{ marginBottom: 14 }}>
-          Film from behind in Slo-Mo, then upload the clip. Each shot is called goal, post or miss, with placement and speed.
+        <div class="eyebrow">{player ? `${player.name} · ` : ""}Hit the net</div>
+        <h2>What are we working on?</h2>
+        <div class="stack">
+          <button class="btn" onClick={() => go("/shoot")}>Shooting session</button>
+          <button class="btn secondary" onClick={() => go("/technique/new")}>Technique check</button>
+        </div>
+        <p class="hint" style={{ marginTop: 10 }}>
+          Shooting: film from behind in Slo-Mo to see where every shot went and how fast. Technique: film from the side for a
+          scored review with drills.
         </p>
-        <button class="btn" onClick={() => go("/shoot")}>New shooting session</button>
-        {player && (
-          <p class="hint" style={{ marginTop: 10 }}>
-            For {player.name}. <a href={`#/players/${player.id}`}>Edit player</a>
-          </p>
-        )}
+      </div>
+
+      <div class="actions" style={{ marginBottom: 14 }}>
+        <a class="btn secondary" href="#/progress">Progress</a>
+        {player && <a class="btn secondary" href={`#/players/${player.id}`}>Edit player</a>}
       </div>
 
       <div class="card">
         <h3>Sessions</h3>
-        {!sessions ? (
+        {!entries ? (
           <div class="spinner" />
-        ) : sessions.length === 0 ? (
+        ) : entries.length === 0 ? (
           <p class="empty">No sessions yet.</p>
         ) : (
-          <div class="list">
-            {sessions.map((s) => <SessionRow s={s} />)}
-          </div>
+          <div class="list">{entries.map((e) => (e.kind === "shooting" ? <ShootingRow s={e.s} /> : <TechniqueRow s={e.s} />))}</div>
         )}
       </div>
     </>
   );
 }
 
-function SessionRow({ s }: { s: ShootingSession }) {
+function Status({ status }: { status: string }) {
+  return status === "processing" ? <div class="spinner" style={{ width: 20, height: 20, borderWidth: 3, margin: 0 }} /> : <span class="chev">›</span>;
+}
+
+function ShootingRow({ s }: { s: ShootingSession }) {
   let sub: string;
   if (s.status === "processing") sub = s.progress ?? "Analysing…";
   else if (s.status === "failed") sub = s.error ?? "Analysis failed";
@@ -114,10 +126,29 @@ function SessionRow({ s }: { s: ShootingSession }) {
   return (
     <a class="item" href={`#/session/${s.id}`}>
       <div class="grow">
+        <div class="tag">Shooting</div>
         <div class="title">{fmtDate(s.createdAt)}</div>
         <div class="sub" style={s.status === "failed" ? { color: "#ff9aa1" } : undefined}>{sub}</div>
       </div>
-      {s.status === "processing" ? <div class="spinner" style={{ width: 20, height: 20, borderWidth: 3, margin: 0 }} /> : <span class="chev">›</span>}
+      <Status status={s.status} />
+    </a>
+  );
+}
+
+function TechniqueRow({ s }: { s: TechniqueSession }) {
+  let sub: string;
+  if (s.status === "processing") sub = s.progress ?? "Analysing…";
+  else if (s.status === "failed") sub = s.error ?? "Analysis failed";
+  else if (s.overall == null) sub = "Couldn't be scored";
+  else sub = `${s.overall.toFixed(1)} / 10 · ${verdict(s.overall)}`;
+  return (
+    <a class="item" href={`#/technique/${s.id}`}>
+      <div class="grow">
+        <div class="tag">Technique · {shotLabel(s.shotType)}</div>
+        <div class="title">{fmtDate(s.createdAt)}</div>
+        <div class="sub" style={s.status === "failed" ? { color: "#ff9aa1" } : s.overall != null ? { color: scoreColor(s.overall) } : undefined}>{sub}</div>
+      </div>
+      <Status status={s.status} />
     </a>
   );
 }

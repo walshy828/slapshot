@@ -41,6 +41,22 @@ CREATE TABLE IF NOT EXISTS shooting_sessions (
     image TEXT                         -- file name of the annotated still, under media/
 );
 CREATE INDEX IF NOT EXISTS shooting_by_player ON shooting_sessions(player_id, created_at);
+CREATE TABLE IF NOT EXISTS technique_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL,
+    status TEXT NOT NULL,              -- processing, done, failed
+    job_id TEXT,
+    error TEXT,
+    progress TEXT,
+    shot_type TEXT NOT NULL,
+    mode TEXT NOT NULL,                -- ai or local
+    surface TEXT NOT NULL,
+    overall REAL,
+    model TEXT,
+    result TEXT                        -- JSON: analysis, pose summary, notes
+);
+CREATE INDEX IF NOT EXISTS technique_by_player ON technique_sessions(player_id, created_at);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -226,9 +242,12 @@ def fail_shooting(session_id: int, error: str) -> None:
         con.execute("UPDATE shooting_sessions SET status = 'failed', progress = NULL, error = ? WHERE id = ?", (error, session_id))
 
 
-def set_progress(session_id: int, progress: str) -> None:
+TABLES = {"shooting": "shooting_sessions", "technique": "technique_sessions"}
+
+
+def set_progress(session_id: int, progress: str, kind: str = "shooting") -> None:
     with connect() as con:
-        con.execute("UPDATE shooting_sessions SET progress = ? WHERE id = ? AND status = 'processing'", (progress, session_id))
+        con.execute(f"UPDATE {TABLES[kind]} SET progress = ? WHERE id = ? AND status = 'processing'", (progress, session_id))
 
 
 def delete_shooting(session_id: int) -> None:
@@ -245,3 +264,79 @@ def _remove_image(name: str | None) -> None:
             os.remove(os.path.join(media_dir(), os.path.basename(name)))
         except FileNotFoundError:
             pass
+
+
+# --- technique sessions -------------------------------------------------------------------------------------
+
+def _technique(row: sqlite3.Row, full: bool = False) -> dict:
+    result = json.loads(row["result"]) if row["result"] else None
+    analysis = (result or {}).get("analysis") or {}
+    out = {
+        "id": row["id"], "playerId": row["player_id"], "createdAt": row["created_at"], "status": row["status"],
+        "jobId": row["job_id"], "error": row["error"], "progress": row["progress"], "shotType": row["shot_type"],
+        "mode": row["mode"], "surface": row["surface"], "overall": row["overall"], "model": row["model"],
+        # Enough for lists and trend charts without the whole report.
+        "videoUsable": analysis.get("videoUsable"),
+        "shotsDetected": analysis.get("shotsDetected"),
+        "categories": {c["key"]: c["score"] for c in analysis.get("categories") or [] if "key" in c and "score" in c},
+    }
+    if full:
+        out["result"] = result
+    return out
+
+
+def create_technique(player_id: int, shot_type: str, mode: str, surface: str) -> dict:
+    with connect() as con:
+        cur = con.execute(
+            """INSERT INTO technique_sessions (player_id, created_at, status, shot_type, mode, surface, progress)
+               VALUES (?, ?, 'processing', ?, ?, ?, ?)""",
+            (player_id, time.time(), shot_type, mode, surface, "Uploading…"),
+        )
+        session_id = cur.lastrowid
+    return get_technique(session_id)
+
+
+def set_technique_job(session_id: int, job_id: str) -> None:
+    with connect() as con:
+        con.execute("UPDATE technique_sessions SET job_id = ?, progress = ? WHERE id = ?", (job_id, "Waiting for a worker…", session_id))
+
+
+def get_technique(session_id: int, full: bool = True) -> dict | None:
+    with connect() as con:
+        row = con.execute("SELECT * FROM technique_sessions WHERE id = ?", (session_id,)).fetchone()
+        return _technique(row, full) if row else None
+
+
+def list_technique(player_id: int) -> list[dict]:
+    with connect() as con:
+        rows = con.execute("SELECT * FROM technique_sessions WHERE player_id = ? ORDER BY created_at DESC", (player_id,))
+        return [_technique(r) for r in rows]
+
+
+def complete_technique(session_id: int, result: dict) -> None:
+    usable = (result.get("analysis") or {}).get("videoUsable", True)
+    with connect() as con:
+        con.execute(
+            """UPDATE technique_sessions SET status = 'done', progress = NULL, error = NULL, result = ?, overall = ?,
+               model = ? WHERE id = ?""",
+            (json.dumps(result), result.get("overallScore") if usable else None, result.get("model"), session_id),
+        )
+
+
+def fail_technique(session_id: int, error: str) -> None:
+    with connect() as con:
+        con.execute("UPDATE technique_sessions SET status = 'failed', progress = NULL, error = ? WHERE id = ?", (error, session_id))
+
+
+def delete_technique(session_id: int) -> None:
+    with connect() as con:
+        con.execute("DELETE FROM technique_sessions WHERE id = ?", (session_id,))
+
+
+def shooting_results(player_id: int) -> list[dict]:
+    """Every finished shooting session with its full result, oldest first, for progress and patterns."""
+    with connect() as con:
+        rows = con.execute(
+            "SELECT * FROM shooting_sessions WHERE player_id = ? AND status = 'done' ORDER BY created_at", (player_id,),
+        )
+        return [_session(r, full=True) for r in rows]

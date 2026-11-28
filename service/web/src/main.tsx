@@ -8,6 +8,10 @@ import { PlayerForm } from "./pages/PlayerForm";
 import { SettingsPage } from "./pages/Settings";
 import { NewSession } from "./pages/NewSession";
 import { SessionView } from "./pages/SessionView";
+import { NewTechnique } from "./pages/NewTechnique";
+import { TechniqueView } from "./pages/TechniqueView";
+import { ProgressPage } from "./pages/ProgressPage";
+import { Compare } from "./pages/Compare";
 import "./styles.css";
 
 function App() {
@@ -35,6 +39,11 @@ function App() {
   else if (page === "settings") view = <SettingsPage me={me} onSignedOut={load} />;
   else if (page === "shoot") view = <NewSession />;
   else if (page === "session" && num) view = <SessionView id={num} />;
+  else if (page === "technique" && id === "new") view = <NewTechnique me={me} />;
+  else if (page === "technique" && num) view = <TechniqueView id={num} />;
+  else if (page === "progress") view = <ProgressPage />;
+  else if (page === "compare" && (id === "shooting" || id === "technique") && route[2] && route[3])
+    view = <Compare kind={id} a={Number(route[2])} b={Number(route[3])} />;
   else view = <Home />;
   return <div class="shell">{view}</div>;
 }

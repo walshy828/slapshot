@@ -93,7 +93,7 @@ def _progress(message: str) -> None:
         job.meta["progress"] = message
         job.save_meta()
         if job.meta.get("session_id"):
-            db.set_progress(job.meta["session_id"], message)
+            db.set_progress(job.meta["session_id"], message, job.meta.get("kind", "shooting"))
 
 
 def _fail(message: str):
@@ -125,7 +125,20 @@ def run_technique(clip: str, opts: dict) -> dict:
     surface (SYNTHETIC, HARD_FLOOR or ICE; off-ice is the default).
     Pose tracking failing is not fatal for AI review, which then runs without measured angles.
     """
-    return _run(clip, lambda: _technique(clip, opts))
+    session_id = opts.get("session_id")
+    try:
+        result = _run(clip, lambda: _technique(clip, opts))
+    except JobError as e:
+        if session_id:
+            db.fail_technique(session_id, str(e))
+        raise
+    except Exception:
+        if session_id:
+            db.fail_technique(session_id, "Analysis failed unexpectedly. Try again.")
+        raise
+    if session_id:
+        db.complete_technique(session_id, result)
+    return result
 
 
 def _technique(clip: str, opts: dict) -> dict:

@@ -6,6 +6,7 @@ import { callClass, CALL_LABEL, describe, fmtDate, go, mph } from "../lib";
 
 export function SessionView({ id }: { id: number }) {
   const [s, setS] = useState<ShootingSession | null>(null);
+  const [previous, setPrevious] = useState<ShootingSession | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -14,6 +15,8 @@ export function SessionView({ id }: { id: number }) {
       api.session(id).then((x) => {
         setS(x);
         if (x.status === "processing") timer = window.setTimeout(load, 2000);
+        else if (x.status === "done")
+          api.sessions(x.playerId).then((all) => setPrevious(all.find((o) => o.status === "done" && o.createdAt < x.createdAt) ?? null));
       }, (e) => setError(e.message));
     load();
     return () => clearTimeout(timer);
@@ -84,6 +87,12 @@ export function SessionView({ id }: { id: number }) {
         <div class="tile"><div class="v">{mph(s.avgMph)}</div><div class="k">Avg mph</div></div>
         <div class="tile"><div class="v">{mph(s.maxMph)}</div><div class="k">Top mph</div></div>
       </div>
+
+      {previous && (
+        <div style={{ marginBottom: 14 }}>
+          <a class="btn secondary" href={`#/compare/shooting/${previous.id}/${s.id}`}>Compare with the previous session</a>
+        </div>
+      )}
 
       {notes.map((n) => <div class="notice">{n}</div>)}
       {fps != null && fps < 100 && (

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import type { Call, Shot, Surface, Units } from "./api";
+import type { Call, Shot, ShotType, Surface, Trend, Units } from "./api";
 
 /** Hash routes (#/session/4) so the server only ever serves index.html. */
 export function useRoute(): string[] {
@@ -86,3 +86,47 @@ export function cmToFtIn(cm: number): [number, number] {
 export const ftInToCm = (ft: number, inches: number) => (ft * 12 + inches) * CM_PER_IN;
 export const kgToLb = (kg: number) => Math.round(kg / KG_PER_LB);
 export const lbToKg = (lb: number) => lb * KG_PER_LB;
+
+export const SHOT_TYPES: { key: ShotType; label: string }[] = [
+  { key: "WRIST", label: "Wrist" },
+  { key: "SNAP", label: "Snap" },
+  { key: "SLAP", label: "Slap" },
+];
+export const shotLabel = (t: ShotType) => SHOT_TYPES.find((x) => x.key === t)?.label ?? t;
+
+export const TREND_LABEL: Record<Trend, string> = {
+  IMPROVING: "Improving",
+  FLAT: "Holding steady",
+  DECLINING: "Declining",
+  NOT_ENOUGH_DATA: "Need more sessions",
+};
+export const trendClass = (t: Trend) => (t === "IMPROVING" ? "good" : t === "DECLINING" ? "bad" : "");
+
+/** Same words the Android app uses for an overall technique score. */
+export function verdict(score: number): string {
+  if (score >= 8.5) return "Top shelf";
+  if (score >= 7.5) return "Game ready";
+  if (score >= 6.0) return "Solid base";
+  if (score >= 4.5) return "Getting there";
+  return "Back to basics";
+}
+export const scoreColor = (score: number) => (score >= 7.5 ? "var(--goal)" : score >= 5 ? "var(--iron)" : "var(--miss)");
+
+/** A body-angle value as the app shows it: 52°, 1.5×, 75%. */
+export function fmtMetric(key: string, v: number): string {
+  if (key === "stance_width") return `${v.toFixed(1)}×`;
+  if (key === "weight_shift") return `${Math.round(v * 100)}%`;
+  return `${Math.round(v)}°`;
+}
+
+export const signed = (v: number, digits = 1) => `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v).toFixed(digits)}`;
+export const deltaClass = (v: number, threshold = 0.2) => (v > threshold ? "good" : v < -threshold ? "bad" : "");
+
+/** The app's trend rule: the later half's average against the earlier half's, needing at least 3 sessions. */
+export function trendOf(values: number[], threshold = 0.3): Trend {
+  if (values.length < 3) return "NOT_ENOUGH_DATA";
+  const half = Math.floor(values.length / 2);
+  const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const delta = avg(values.slice(-half)) - avg(values.slice(0, half));
+  return delta > threshold ? "IMPROVING" : delta < -threshold ? "DECLINING" : "FLAT";
+}
