@@ -1,9 +1,15 @@
 # SlapShot vision service
 
-Local puck and net tracking for behind-the-shooter clips. No cloud calls; uploaded clips are deleted after analysis.
+Server-side analysis for SlapShot, so any client (the Android app, a web app) can upload a clip and get the
+same results the Android app computes on the phone:
 
-For each shot it returns: goal / post / crossbar / miss, where it crossed the goal line (inches, plus a 3 × 3 zone),
-speed, launch angles, release point, the path to draw, and how sure it is.
+- **Shooting** (behind-the-shooter clips): shot timing and posts from the sound, puck and net tracking for goal /
+  post / crossbar / miss, where it crossed the goal line, speed, launch angles and the path to draw.
+- **Technique** (side-view clips): MediaPipe body tracking, body angles per shot, then either an AI review with
+  Gemini or scoring from the angles alone.
+
+Everything runs on this machine except AI review, which sends the clip to Gemini. Uploaded clips are deleted after
+analysis.
 
 ## Run
 
@@ -11,17 +17,75 @@ speed, launch angles, release point, the path to draw, and how sure it is.
 docker compose up --build
 ```
 
+This starts three containers: `vision` (the HTTP API), `worker` (runs analysis jobs) and `redis` (the job queue).
+Run more workers to analyse several clips at once:
+
 ```bash
-curl -F video=@clip.mp4 -F annotate=true http://localhost:8000/analyze
+docker compose up --build --scale worker=3
 ```
 
-Set `SLAPSHOT_API_KEY` to require an `X-API-Key` header.
+| Variable | Meaning |
+|---|---|
+| `SLAPSHOT_API_KEY` | Require this `X-API-Key` header on every request except `/health`. |
+| `GEMINI_API_KEY` | Enables AI technique review. The key stays on the server; clients never see it. |
+| `GEMINI_MODEL` | Gemini model, default `gemini-3.8-flash` (same as the app). |
+| `SLAPSHOT_PORT` | Host port for the API, default 8000. |
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` | Liveness and version. |
+| `GET /health` | Liveness, version, and whether body tracking (`pose`) and AI review (`ai`) are available. |
+| `POST /jobs/shooting` | Queue a behind-view clip. Returns `202` with a job id straight away. |
+| `POST /jobs/technique` | Queue a side-view clip. Returns `202` with a job id straight away. |
+| `GET /jobs/{id}` | `status` is `queued`, `running`, `done` or `failed`, with a `progress` message, then `result` or `error`. Kept for 24 hours. |
+| `DELETE /jobs/{id}` | Cancel a job and delete its upload and result. |
 | `POST /net/detect` | Proposes the four net corners from an `image` (one still) or a `video`, in the app's `NetCorners` encoding. |
-| `POST /analyze` | Full shot analysis. |
+| `POST /analyze` | Puck tracking only, answered in the same request. Fine for testing, but phones drop long requests, so clients should use jobs. |
+
+### Jobs
+
+Upload once, then poll:
+
+```bash
+curl -F video=@behind.mp4 -F distance_ft=20 -F fov_long_deg=66 http://localhost:8000/jobs/shooting
+```
+
+```bash
+curl http://localhost:8000/jobs/<id>
+```
+
+`/jobs/shooting` fields, all optional except `video`:
+
+| Field | Meaning |
+|---|---|
+| `distance_ft` / `camera_behind_ft` | Shooter to goal line and phone to shooter, for sound timing. Default 20 and 8. |
+| `corners` | Confirmed net corners. Auto-detected if omitted. |
+| `fov_long_deg` / `focal_px` | Lens. Leave out when unknown: tracked speed may then be off 10-15%, so the sound-timed speed is used where there is one. |
+| `capture_fps` | Real capture rate, for slow-motion files saved at a lower playback rate. |
+| `track_puck` | `false` for sound-only timing. |
+| `annotate` | Also return a PNG with the net, paths and impact points drawn. |
+
+The result has `audio` (what was heard), `vision` (what was tracked, as from `/analyze`) and `shots` (both combined,
+one entry per shot).
+
+`/jobs/technique` fields:
+
+| Field | Meaning |
+|---|---|
+| `video` | The clip. Required. |
+| `player` | The app's `Player` as JSON. Required: `name`, `birthYear`, `position`, `shoots` (`LEFT`/`RIGHT`), `heightCm`, `weightKg`, `level` (e.g. `PEEWEE`). Optional: `yearsPlaying`, `stickFlex`, `goal`. |
+| `shot_type` | `WRIST`, `SNAP` or `SLAP`. Default `WRIST`. |
+| `mode` | `ai` (Gemini review, the default) or `local` (scores from body angles, no AI). |
+| `ai_fps` | Frames per second Gemini samples. Default 4; cost scales with it. |
+| `ai_clip` | `shots` (send only around the shots body tracking found, the default) or `whole`. |
+
+The result has `analysis`, `pose` and `track` in the Android app's own JSON shapes (`ShotAnalysis`, `PoseSummary`,
+`SavedTrack`), plus `overallScore`, `model` and `rubricVersion`.
+
+### Keeping the server and the app in step
+
+`audio.py`, `pose.py`, `coach.py` and `fusion.py` are ports of the app's `AudioAnalyzer.kt`, `PoseMath.kt` +
+`LocalScorer.kt` + `SavedTrack.kt`, `Rubric.kt` + `GeminiProvider.kt` and `ShotFusion`. `tests/test_jobs.py` repeats
+the app's test cases. Change both sides together, and bump `RUBRIC_VERSION` in `coach.py` along with `Rubric.VERSION`.
 
 `/analyze` form fields, all optional except `video`:
 
@@ -37,12 +101,16 @@ Set `SLAPSHOT_API_KEY` to require an `X-API-Key` header.
 ## Without Docker
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest httpx
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest fakeredis
 ```
 
 ```bash
 .venv/bin/python -m pytest
 ```
+
+Shooting jobs need `ffmpeg` and `ffprobe` on the path. Body tracking needs the pose model; point `SLAPSHOT_POSE_MODEL`
+at a downloaded `pose_landmarker_full.task` (the Dockerfile has the URL). Workers need Redis: start one with
+`rq worker --url redis://localhost:6379/0 slapshot`.
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m slapshot_vision.cli analyze clip.mp4 --out out/

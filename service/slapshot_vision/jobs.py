@@ -1,0 +1,230 @@
+"""Background analysis jobs: the API saves the upload and queues a job; a worker runs it and deletes the clip.
+
+Two kinds, matching the app's two flows:
+- technique: side-view clip → pose tracking → AI review (Gemini) or pose-only scoring.
+- shooting: behind-view clip → shot timing from sound → puck tracking → heard and tracked shots combined.
+"""
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import shutil
+import time
+import uuid
+from typing import Callable
+
+import cv2
+
+from . import audio, coach, fusion, pipeline, pose, posetrack
+
+DATA_DIR = os.environ.get("SLAPSHOT_DATA_DIR", "/data")
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+QUEUE_NAME = "slapshot"
+JOB_TIMEOUT_S = 30 * 60
+KEEP_RESULTS_S = 24 * 3600
+
+_queue = None
+log = logging.getLogger("slapshot.jobs")
+
+
+def queue():
+    """The shared job queue (tests replace this with an in-process one)."""
+    global _queue
+    if _queue is None:
+        from redis import Redis
+        from rq import Queue
+
+        _queue = Queue(QUEUE_NAME, connection=Redis.from_url(REDIS_URL))
+    return _queue
+
+
+def jobs_dir() -> str:
+    return os.path.join(DATA_DIR, "jobs")
+
+
+def new_job_dir() -> tuple[str, str]:
+    job_id = uuid.uuid4().hex
+    path = os.path.join(jobs_dir(), job_id)
+    os.makedirs(path)
+    return job_id, path
+
+
+def sweep(max_age_s: float = KEEP_RESULTS_S) -> None:
+    """Deletes upload folders left behind by a worker that died mid-job."""
+    root = jobs_dir()
+    if not os.path.isdir(root):
+        return
+    cutoff = time.time() - max_age_s
+    for name in os.listdir(root):
+        p = os.path.join(root, name)
+        if os.path.isdir(p) and os.path.getmtime(p) < cutoff:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+class JobError(Exception):
+    """A failure with a message fit to show the player."""
+
+
+def _progress(message: str) -> None:
+    from rq import get_current_job
+
+    job = get_current_job()
+    if job is not None:
+        job.meta["progress"] = message
+        job.save_meta()
+
+
+def _fail(message: str):
+    from rq import get_current_job
+
+    job = get_current_job()
+    if job is not None:
+        job.meta["error"] = message
+        job.save_meta()
+    raise JobError(message)
+
+
+def _run(clip: str, body: Callable[[], dict]) -> dict:
+    try:
+        return body()
+    except JobError:
+        raise
+    except (coach.AnalysisError, ValueError) as e:
+        _fail(str(e))
+    finally:
+        shutil.rmtree(os.path.dirname(clip), ignore_errors=True)
+
+
+# --- technique ----------------------------------------------------------------------------------------------
+
+def run_technique(clip: str, opts: dict) -> dict:
+    """
+    opts: player (the app's Player JSON), shot_type, mode ("ai" or "local"), ai_fps, ai_clip ("shots" or "whole").
+    Pose tracking failing is not fatal for AI review, which then runs without measured angles.
+    """
+    return _run(clip, lambda: _technique(clip, opts))
+
+
+def _technique(clip: str, opts: dict) -> dict:
+    player = coach.Player.from_json(opts["player"])
+    shot_type = opts.get("shot_type", pose.WRIST).upper()
+    if shot_type not in pose.SHOT_TYPES:
+        raise ValueError("shot_type must be WRIST, SNAP or SLAP.")
+    mode = opts.get("mode", "ai")
+    notes: list[str] = []
+
+    frames, aspect = None, 1.0
+    if posetrack.available():
+        try:
+            _progress("Tracking body angles… 0%")
+            frames, aspect = posetrack.track(clip, lambda pct: _progress(f"Tracking body angles… {pct}%"))
+        except Exception as e:  # noqa: BLE001 - same as the app: AI review still runs without angles
+            log.exception("Pose tracking failed")
+            notes.append(f"Body tracking failed: {e}")
+    else:
+        notes.append("Body tracking isn't installed on this server.")
+    summary = pose.analyze(frames, player.shoots, aspect) if frames is not None else None
+    if summary is not None and summary.framesWithPlayer == 0:
+        summary = None
+
+    if mode == "local":
+        if frames is None:
+            _fail(" ".join([*notes, "Scoring without AI needs body tracking, so it couldn't run. Try again or use AI review."]))
+        analysis = pose.local_score(summary or pose.analyze([], player.shoots, 1.0), shot_type)
+        model = pose.LOCAL_MODEL_NAME
+    else:
+        gemini = coach.Gemini()
+        clips: list[tuple[int, int]] = []
+        if opts.get("ai_clip", "shots") == "shots" and summary is not None and frames:
+            clips = pose.shot_windows(summary, frames[-1].t_ms + 200)
+        analysis = gemini.analyze(
+            clip, player, shot_type,
+            pose.prompt_context(summary, shot_type) if summary else None,
+            int(opts.get("ai_fps", 4)), clips, _progress,
+        )
+        model = gemini.model
+
+    return {
+        "kind": "technique",
+        "shotType": shot_type,
+        "model": model,
+        "rubricVersion": coach.RUBRIC_VERSION,
+        "overallScore": coach.overall(shot_type, analysis.categories),
+        "analysis": analysis.to_json(),
+        "pose": summary.to_json() if summary else None,
+        "track": pose.saved_track(frames, summary, player.shoots, aspect) if frames and summary else None,
+        "notes": notes,
+    }
+
+
+# --- shooting -----------------------------------------------------------------------------------------------
+
+def run_shooting(clip: str, opts: dict) -> dict:
+    """
+    opts: distance_ft, camera_behind_ft, corners, fov_long_deg, focal_px, capture_fps, track_puck, annotate.
+    Without fov_long_deg or focal_px the lens is unknown, so sound-timed speeds are preferred where there are any.
+    """
+    return _run(clip, lambda: _shooting(clip, opts))
+
+
+def _shooting(clip: str, opts: dict) -> dict:
+    distance_ft = float(opts.get("distance_ft") or 20.0)
+    camera_ft = float(opts.get("camera_behind_ft") or 8.0)
+    lens_known = opts.get("fov_long_deg") is not None or opts.get("focal_px") is not None
+    track_puck = opts.get("track_puck", True)
+
+    _progress("Listening for shots…")
+    decoded = audio.decode(clip)
+    if decoded is None and not track_puck:
+        _fail("This clip has no sound. Allow microphone access and record again.")
+    heard = (
+        audio.analyze(decoded.samples, decoded.sample_rate, decoded.start_offset_ms, audio.ShotGeometry.feet(distance_ft, camera_ft))
+        if decoded is not None else audio.ShootingResult([], [], [])
+    )
+
+    notes: list[str] = []
+    tracked = None
+    annotated = None
+    if track_puck:
+        _progress("Tracking the puck… longer clips take a few minutes.")
+        try:
+            tracked, background = pipeline.analyze(
+                clip,
+                corners=opts.get("corners"),
+                fov_long_deg=float(opts.get("fov_long_deg") or 66.0),
+                focal_px=opts.get("focal_px"),
+                capture_fps=opts.get("capture_fps"),
+                impacts_ms=[e.impactMs for e in heard.events if e.impactMs is not None] or None,
+            )
+            notes += tracked["warnings"]
+            if decoded is None:
+                notes.append("No sound in this clip, so posts couldn't be heard.")
+            if not lens_known:
+                notes.append("The lens isn't known, so tracked speeds may be off by 10-15%.")
+            if opts.get("annotate"):
+                ok, png = cv2.imencode(".png", pipeline.annotate(background, tracked))
+                if ok:
+                    annotated = base64.b64encode(png.tobytes()).decode()
+        except ValueError as e:
+            notes.append(f"Puck tracking didn't run: {e} Showing what was heard instead.")
+
+    shots = fusion.merge(heard.events, tracked["shots"] if tracked else [], trust_tracked_speed=lens_known)
+    if not shots:
+        failed = next((n for n in notes if n.startswith("Puck tracking didn't run")), None)
+        _fail(failed or (
+            "No shots were found. Keep the whole net in view, use a tripod, and leave a couple of seconds between shots."
+            if tracked is not None else
+            "No shots were heard. Check the microphone isn't covered and the room is quiet, then try again."
+        ))
+    heard.notes = notes
+    heard.cameraToNetFt = (tracked.get("camera") or {}).get("distance_to_goal_line_ft") if tracked else None
+    detector = "audio v1" + (f" + {tracked['version']}" if tracked else "")
+    return {
+        "kind": "shooting",
+        "detector": detector,
+        "audio": heard.to_json(),
+        "vision": tracked,
+        "shots": shots,
+        "annotated_png_b64": annotated,
+    }

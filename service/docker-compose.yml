@@ -1,9 +1,36 @@
+x-common: &common
+  build: .
+  image: slapshot-vision
+  environment:
+    # Set this to require an X-API-Key header from the app.
+    SLAPSHOT_API_KEY: ${SLAPSHOT_API_KEY:-}
+    # Enables AI technique review. The key stays on the server.
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    GEMINI_MODEL: ${GEMINI_MODEL:-}
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    # Uploads wait here until a worker picks them up; each is deleted after analysis.
+    - uploads:/data
+  depends_on:
+    - redis
+  restart: unless-stopped
+
 services:
   vision:
-    build: .
+    <<: *common
     ports:
-      - "8000:8000"
-    environment:
-      # Set this to require an X-API-Key header from the app.
-      SLAPSHOT_API_KEY: ${SLAPSHOT_API_KEY:-}
+      - "${SLAPSHOT_PORT:-8000}:8000"
+
+  worker:
+    <<: *common
+    command: ["rq", "worker", "--url", "redis://redis:6379/0", "slapshot"]
+    # More workers analyse more clips at once: docker compose up --scale worker=3
+    deploy:
+      replicas: 1
+
+  redis:
+    image: redis:7-alpine
     restart: unless-stopped
+
+volumes:
+  uploads:
