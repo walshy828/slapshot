@@ -1,0 +1,9 @@
+services:
+  vision:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      # Set this to require an X-API-Key header from the app.
+      SLAPSHOT_API_KEY: ${SLAPSHOT_API_KEY:-}
+    restart: unless-stopped
