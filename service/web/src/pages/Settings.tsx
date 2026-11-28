@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, type Me, type Settings } from "../api";
 import { TopBar } from "../components/TopBar";
-import { NET_PRESETS, SURFACES } from "../lib";
+import { NET_PRESETS, SURFACES, UNITS } from "../lib";
 
 export function SettingsPage({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   const [s, setS] = useState<Settings | null>(null);
@@ -55,6 +55,16 @@ export function SettingsPage({ me, onSignedOut }: { me: Me; onSignedOut: () => v
           ))}
         </div>
         <p class="hint">{SURFACES.find((x) => x.key === s.surface)?.detail}</p>
+      </div>
+
+      <div class="card">
+        <h3>Units</h3>
+        <div class="chips">
+          {UNITS.map((u) => (
+            <button class={`chip ${s.units === u.key ? "on" : ""}`} onClick={() => set("units", u.key)}>{u.label}</button>
+          ))}
+        </div>
+        <p class="hint">{UNITS.find((u) => u.key === s.units)?.detail} Distances stay in feet and the net in inches.</p>
       </div>
 
       <div class="card">

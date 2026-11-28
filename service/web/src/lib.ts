@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import type { Call, Shot, Surface } from "./api";
+import type { Call, Shot, Surface, Units } from "./api";
 
 /** Hash routes (#/session/4) so the server only ever serves index.html. */
 export function useRoute(): string[] {
@@ -69,3 +69,20 @@ export const mph = (v: number | null | undefined) => (v == null ? "–" : `${Mat
 
 export const fmtBytes = (n: number) =>
   n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.round(n / 1e3)} KB`;
+
+export const UNITS: { key: Units; label: string; detail: string }[] = [
+  { key: "IMPERIAL", label: "Imperial", detail: "Heights in feet and inches, weights in pounds." },
+  { key: "METRIC", label: "Metric", detail: "Heights in centimetres, weights in kilograms." },
+];
+
+const CM_PER_IN = 2.54;
+const KG_PER_LB = 0.45359237;
+
+/** 157.5 cm → [5, 2] (feet, inches). */
+export function cmToFtIn(cm: number): [number, number] {
+  const total = Math.round(cm / CM_PER_IN);
+  return [Math.floor(total / 12), total % 12];
+}
+export const ftInToCm = (ft: number, inches: number) => (ft * 12 + inches) * CM_PER_IN;
+export const kgToLb = (kg: number) => Math.round(kg / KG_PER_LB);
+export const lbToKg = (lb: number) => lb * KG_PER_LB;

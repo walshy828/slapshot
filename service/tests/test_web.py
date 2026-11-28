@@ -81,6 +81,11 @@ def test_players_can_be_added_changed_and_removed(web):
     p2 = web.put(f"/api/players/{p['id']}", json={**PLAYER, "name": "Sam W", "shoots": "right"}).json()
     assert p2["name"] == "Sam W" and p2["shoots"] == "RIGHT"
     assert [x["name"] for x in web.get("/api/players").json()] == ["Sam W"]
+    web.put(f"/api/players/{p['id']}", json={**PLAYER, "name": "Sam W", "shoots": "RIGHT"})
+    # Entered as 5 ft 2 in and 100 lb: kept to a tenth so it converts back to the same numbers.
+    p3 = web.put(f"/api/players/{p['id']}", json={**PLAYER, "heightCm": 62 * 2.54, "weightKg": 100 * 0.45359237}).json()
+    assert (p3["heightCm"], p3["weightKg"]) == (157.5, 45.4)
+    assert round(p3["heightCm"] / 2.54) == 62 and round(p3["weightKg"] / 0.45359237) == 100
     assert web.post("/api/players", json={**PLAYER, "level": "NHL"}).status_code == 422
     assert web.post("/api/players", json={**PLAYER, "name": "  "}).status_code == 422
     assert web.delete(f"/api/players/{p['id']}").status_code == 204
@@ -91,7 +96,9 @@ def test_players_can_be_added_changed_and_removed(web):
 def test_settings_default_to_home_use_and_are_checked(web):
     sign_in(web)
     s = web.get("/api/settings").json()
-    assert s["surface"] == "SYNTHETIC" and s["netWidthIn"] == 72.0
+    assert s["surface"] == "SYNTHETIC" and s["netWidthIn"] == 72.0 and s["units"] == "IMPERIAL"
+    assert web.put("/api/settings", json={**s, "units": "METRIC"}).json()["units"] == "METRIC"
+    assert web.put("/api/settings", json={**s, "units": "CUBITS"}).status_code == 422
     s2 = web.put("/api/settings", json={**s, "netWidthIn": 54, "netHeightIn": 44, "postIn": 1.5}).json()
     assert (s2["netWidthIn"], s2["netHeightIn"]) == (54, 44)
     assert web.put("/api/settings", json={**s, "netWidthIn": 300}).status_code == 422

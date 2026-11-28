@@ -41,8 +41,8 @@ class Player:
     birthYear: int
     position: str
     shoots: str
-    heightCm: int
-    weightKg: int
+    heightCm: float
+    weightKg: float
     level: str
     yearsPlaying: int = 0
     stickFlex: int | None = None
@@ -150,7 +150,7 @@ def prompt(player: Player, shot_type: str, pose_context: str | None = None, clip
     level = LEVEL_LABELS.get(player.level, player.level)
     return f"""You are an experienced youth and high-school hockey shooting coach reviewing a short video of one player.
 
-PLAYER: {player.name}, age about {age}, {player.heightCm} cm, {player.weightKg} kg, plays {player.position.lower()} at {level}, {player.yearsPlaying} years playing, shoots {player.shoots.lower()}{flex}.{goal}
+PLAYER: {player.name}, age about {age}, {round(player.heightCm)} cm, {round(player.weightKg)} kg, plays {player.position.lower()} at {level}, {player.yearsPlaying} years playing, shoots {player.shoots.lower()}{flex}.{goal}
 {setting_note(surface)}
 SHOT TYPE BEING EVALUATED: {shot_type}
 {_GUIDANCE[shot_type]}

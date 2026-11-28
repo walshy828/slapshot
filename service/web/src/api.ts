@@ -3,6 +3,7 @@
 export type Shoots = "LEFT" | "RIGHT";
 export type Surface = "SYNTHETIC" | "HARD_FLOOR" | "ICE";
 export type Call = "GOAL" | "POST" | "CROSSBAR" | "MISS" | "UNKNOWN";
+export type Units = "IMPERIAL" | "METRIC";
 
 export interface Player {
   id: number;
@@ -26,6 +27,8 @@ export interface Settings {
   surface: Surface;
   distanceFt: number;
   cameraBehindFt: number;
+  /** How heights and weights are shown and entered; players are stored in cm and kg either way. */
+  units: Units;
 }
 
 export interface Me {

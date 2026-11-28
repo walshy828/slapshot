@@ -57,8 +57,8 @@ class PlayerIn(BaseModel):
     birthYear: int = Field(ge=1950, le=2100)
     position: str
     shoots: str
-    heightCm: int = Field(ge=80, le=230)
-    weightKg: int = Field(ge=15, le=200)
+    heightCm: float = Field(ge=80, le=230)
+    weightKg: float = Field(ge=15, le=200)
     level: str
     yearsPlaying: int = Field(0, ge=0, le=60)
     stickFlex: int | None = Field(None, ge=10, le=130)
@@ -67,6 +67,9 @@ class PlayerIn(BaseModel):
     def checked(self) -> dict:
         data = self.model_dump()
         data["name"] = data["name"].strip()
+        # Stored to a tenth, so a height or weight entered in feet, inches or pounds reads back as entered.
+        data["heightCm"] = round(data["heightCm"], 1)
+        data["weightKg"] = round(data["weightKg"], 1)
         for key, allowed in (("position", POSITIONS), ("shoots", ("LEFT", "RIGHT")), ("level", tuple(coach.LEVEL_LABELS))):
             data[key] = str(data[key]).upper()
             if data[key] not in allowed:
@@ -124,6 +127,7 @@ class SettingsIn(BaseModel):
     surface: str
     distanceFt: float = Field(ge=4, le=80)
     cameraBehindFt: float = Field(ge=0, le=40)
+    units: str = "IMPERIAL"
 
 
 @router.get("/settings", dependencies=signed_in)
@@ -139,6 +143,8 @@ def put_settings(body: SettingsIn) -> dict:
         raise HTTPException(422, str(e))
     if body.surface not in coach.SURFACES:
         raise HTTPException(422, "surface must be SYNTHETIC, HARD_FLOOR or ICE.")
+    if body.units not in ("IMPERIAL", "METRIC"):
+        raise HTTPException(422, "units must be IMPERIAL or METRIC.")
     return db.save_settings(body.model_dump())
 
 

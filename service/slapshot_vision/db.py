@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS settings (
 DEFAULT_SETTINGS = {
     "netWidthIn": 72.0, "netHeightIn": 48.0, "postIn": 2.375,
     "surface": "SYNTHETIC", "distanceFt": 15.0, "cameraBehindFt": 6.0,
+    # How heights and weights are shown and entered. Players are always stored in cm and kg.
+    "units": "IMPERIAL",
 }
 
 PLAYER_FIELDS = {  # JSON name -> column
