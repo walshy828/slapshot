@@ -187,7 +187,7 @@ object ShotFusion {
     const val MATCH_MS = 300.0
 
     /** A track seen for less than this, with no sound to back it up, is more likely a stick or a body than a puck. */
-    const val SILENT_MIN_SEEN_S = 0.1
+    const val SILENT_MIN_SEEN_S = 0.2
 
     /** Combined shots, and how many shots only one of sound or tracking noticed were left out. */
     data class Merged(val shots: List<TrackedShot>, val dropped: Int)

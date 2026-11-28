@@ -6,7 +6,7 @@ from .audio import ShotEvent
 #: A heard shot and a tracked shot this close together in time are the same shot.
 MATCH_MS = 300.0
 #: A track seen for less than this, with no sound to back it up, is more likely a stick or a body than a puck.
-SILENT_MIN_SEEN_S = 0.1
+SILENT_MIN_SEEN_S = 0.2
 CALLS = ("GOAL", "POST", "CROSSBAR", "MISS", "UNKNOWN")
 
 

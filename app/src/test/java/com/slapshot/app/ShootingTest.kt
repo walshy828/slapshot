@@ -87,6 +87,16 @@ class ShootingTest {
         assertEquals(1_200, r.envelope.size)
     }
 
+    @Test fun tapsDuringARingingPostAreNotPosts() {
+        val c = Clip(4, sr)
+        c.ping(1_000.0, 0.5f)    // crossbar rings for about half a second
+        c.click(1_150.0, 0.25f)  // stickhandling the next puck while it rings
+        c.click(1_370.0, 0.25f)
+        val rings = AudioAnalyzer.detectOnsets(c.s, sr, 0.0).filter { it.isRing }
+        assertEquals(rings.toString(), 1, rings.size)
+        assertEquals(1_000.0, rings.single().timeMs, 2.0)
+    }
+
     @Test fun startOffsetShiftsTimes() {
         val c = Clip(3, sr)
         c.click(1_000.0, 0.8f)

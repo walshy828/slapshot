@@ -89,6 +89,9 @@ class AudioTuning:
     handling_gap_ms: tuple[float, float] = (80.0, 500.0)
     handling_gap_ratio: float = 1.6
     handling_spread_db: float = 6.0
+    #: A sound this much louder than the "release" before it, and not ringing, is the real release: the quieter
+    #: sound was a stray tap. Pucks into a net or tarp are softer than the stick striking the floor.
+    louder_release_db: float = 9.0
 
 
 # --- decoding -----------------------------------------------------------------------------------------------
@@ -231,6 +234,13 @@ def _measure(samples: np.ndarray, sr: int, offset_ms: float, frame_start: int, t
         ring_frames += 1
         pos += HOP
     ring_ms = ring_frames * hop_ms
+    if tone_bin >= 0 and start - FRAME - HOP >= 0:
+        # The same tone already sounding just before: an earlier post still ringing, not this sound.
+        before = _spectrum(samples, start - FRAME - HOP)[lo:hi + 1]
+        mean = float(before.mean())
+        dom = lo + int(np.argmax(before))
+        if mean > 0 and before[dom - lo] / mean >= t.tone_ratio and abs(dom - tone_bin) <= 3:
+            ring_ms, tone_bin = 0.0, -1
     return Onset(
         timeMs=offset_ms + start * 1000.0 / sr,
         peakDb=20 * math.log10(peak) if peak > 0 else -120.0,
@@ -241,21 +251,38 @@ def _measure(samples: np.ndarray, sr: int, offset_ms: float, frame_start: int, t
 
 
 def mark_handling(onsets: list[Onset], t: AudioTuning = AudioTuning()) -> list[Onset]:
-    """Flags runs of evenly spaced, equally loud taps as stickhandling so they aren't taken for shots."""
+    """
+    Flags runs of evenly spaced, equally loud taps as stickhandling so they aren't taken for shots. Each run follows
+    its own beat, so sounds off the beat in between (a previous shot hitting the net while the next puck is being
+    handled) neither join it nor break it.
+    """
     srt = sorted(onsets, key=lambda o: o.timeMs)
-    n = t.handling_min_taps
     lo, hi = t.handling_gap_ms
-    for i in range(len(srt) - n + 1):
-        run = srt[i:i + n]
-        if any(o.isRing for o in run):
+    tol = t.handling_gap_ratio - 1.0  # how far off the beat a tap may land, as a fraction of the beat
+    for i, a in enumerate(srt):
+        if a.isRing:
             continue
-        gaps = [b.timeMs - a.timeMs for a, b in zip(run, run[1:])]
-        if min(gaps) < lo or max(gaps) > hi or max(gaps) / min(gaps) > t.handling_gap_ratio:
-            continue
-        if max(o.peakDb for o in run) - min(o.peakDb for o in run) > t.handling_spread_db:
-            continue
-        for o in run:
-            o.isHandling = True
+        for b in srt[i + 1:]:
+            beat = b.timeMs - a.timeMs
+            if beat > hi:
+                break
+            if b.isRing or beat < lo or abs(b.peakDb - a.peakDb) > t.handling_spread_db:
+                continue
+            chain = [a, b]
+            while True:
+                last = chain[-1]
+                levels = [c.peakDb for c in chain]
+                near = [o for o in srt if not o.isRing and abs(o.timeMs - (last.timeMs + beat)) <= tol * beat
+                        and o.timeMs > last.timeMs
+                        and max(levels + [o.peakDb]) - min(levels + [o.peakDb]) <= t.handling_spread_db]
+                if not near:
+                    break
+                nxt = min(near, key=lambda o: abs(o.timeMs - (last.timeMs + beat)))
+                beat = 0.5 * beat + 0.5 * (nxt.timeMs - last.timeMs)
+                chain.append(nxt)
+            if len(chain) >= t.handling_min_taps:
+                for o in chain:
+                    o.isHandling = True
     return srt
 
 
@@ -300,6 +327,9 @@ def pair_shots(onsets: list[Onset], g: ShotGeometry, t: AudioTuning = AudioTunin
         while j < len(srt) and srt[j].timeMs - first.timeMs < min_gap:
             j += 1  # stick/mat noise of the same release
         impact = srt[j] if j < len(srt) and srt[j].timeMs - first.timeMs <= max_gap else None
+        if impact is not None and not impact.isRing and impact.peakDb - first.peakDb >= t.louder_release_db:
+            i = j  # the louder sound is the release; start the shot there
+            continue
         add(first.timeMs, impact)
         i = skip_until(j + 1, impact.timeMs + t.settle_ms) if impact else j
     return events

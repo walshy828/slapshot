@@ -142,6 +142,8 @@ PYTHONPATH=. .venv/bin/python -m slapshot_vision.cli analyze clip.mp4 --out out/
 - 120 fps or more with a fast shutter. 30 fps works only when impact sounds are supplied.
 - Enough contrast for the puck. Frames are compared in colour, so a green or orange training puck shows up on grey
   tiles, but a black puck in front of a black tarp is close to invisible: hang something light behind the net.
+  Brightness contrast is the most reliable: colour alone survives the iPhone's high slo-mo bitrate but not heavy
+  re-compression (for example a clip shared through a messaging app).
 - Flickering LED or fluorescent lights are handled: broad bands of brightness are removed before frames are compared.
 
 ## Off-ice and at home

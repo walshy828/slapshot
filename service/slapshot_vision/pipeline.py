@@ -73,7 +73,7 @@ def _use_impact_sound(t: Track, cam: geo.Camera, heard_s: list[float], first_tau
     q, cov, rms = geo.refine(t.model, cam, t.q, tau, t.uv, plane_tau=best)
     # Further off, the sighting-only fit may have locked onto the wrong depth (slower, higher and further away
     # looks almost the same to one camera). Take the sound's timing only if the path still fits the sightings.
-    if off > 0.12 and rms > max(1.5 * t.rms_px, t.rms_px + 1.0):
+    if off > 0.12 and (rms > 1.2 * t.rms_px + 0.3 or not geo.plausible(t.model, cam, q, float(tau[0]), float(tau[-1]))):
         return False
     t.q, t.cov, t.rms_px = q, cov, rms
     return True

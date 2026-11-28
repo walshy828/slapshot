@@ -86,6 +86,11 @@ data class AudioTuning(
     val handlingGapMs: ClosedFloatingPointRange<Double> = 80.0..500.0,
     val handlingGapRatio: Double = 1.6,
     val handlingSpreadDb: Double = 6.0,
+    /**
+     * A sound this much louder than the "release" before it, and not ringing, is the real release: the quieter sound
+     * was a stray tap. Pucks into a net or tarp are softer than the stick striking the floor.
+     */
+    val louderReleaseDb: Double = 9.0,
 )
 
 object AudioAnalyzer {
@@ -182,7 +187,22 @@ object AudioAnalyzer {
             ringFrames++
             pos += HOP
         }
-        val ringMs = ringFrames * hopMs
+        var ringMs = ringFrames * hopMs
+        if (toneBin >= 0 && start - FRAME - HOP >= 0) {
+            // The same tone already sounding just before: an earlier post still ringing, not this sound.
+            val before = spectrum(samples, start - FRAME - HOP, window)
+            var dom = lo
+            var sum = 0.0
+            for (k in lo..hi) {
+                sum += before[k]
+                if (before[k] > before[dom]) dom = k
+            }
+            val mean = sum / (hi - lo + 1)
+            if (mean > 0 && before[dom] / mean >= t.toneRatio && abs(dom - toneBin) <= 3) {
+                ringMs = 0.0
+                toneBin = -1
+            }
+        }
         return Onset(
             timeMs = offsetMs + start * 1000.0 / sr,
             peakDb = if (peak > 0) 20 * log10(peak.toDouble()) else -120.0,
@@ -192,20 +212,39 @@ object AudioAnalyzer {
         )
     }
 
-    /** Flags runs of evenly spaced, equally loud taps as stickhandling so they aren't taken for shots. */
+    /**
+     * Flags runs of evenly spaced, equally loud taps as stickhandling so they aren't taken for shots. Each run follows
+     * its own beat, so sounds off the beat in between (a previous shot hitting the net while the next puck is being
+     * handled) neither join it nor break it.
+     */
     fun markHandling(onsets: List<Onset>, t: AudioTuning = AudioTuning()): List<Onset> {
         val sorted = onsets.sortedBy { it.timeMs }
         val flag = BooleanArray(sorted.size)
-        val n = t.handlingMinTaps
-        for (i in 0..sorted.size - n) {
-            val run = sorted.subList(i, i + n)
-            if (run.any { it.isRing }) continue
-            val gaps = run.zipWithNext { a, b -> b.timeMs - a.timeMs }
-            val lo = gaps.min()
-            val hi = gaps.max()
-            if (lo < t.handlingGapMs.start || hi > t.handlingGapMs.endInclusive || hi / lo > t.handlingGapRatio) continue
-            if (run.maxOf { it.peakDb } - run.minOf { it.peakDb } > t.handlingSpreadDb) continue
-            for (k in i until i + n) flag[k] = true
+        val tol = t.handlingGapRatio - 1.0 // how far off the beat a tap may land, as a fraction of the beat
+        for (i in sorted.indices) {
+            val a = sorted[i]
+            if (a.isRing) continue
+            for (j in i + 1 until sorted.size) {
+                val b = sorted[j]
+                var beat = b.timeMs - a.timeMs
+                if (beat > t.handlingGapMs.endInclusive) break
+                if (b.isRing || beat < t.handlingGapMs.start || abs(b.peakDb - a.peakDb) > t.handlingSpreadDb) continue
+                val chain = mutableListOf(i, j)
+                while (true) {
+                    val last = sorted[chain.last()]
+                    val lo = chain.minOf { sorted[it].peakDb }
+                    val hi = chain.maxOf { sorted[it].peakDb }
+                    val target = last.timeMs + beat
+                    val next = sorted.indices.filter { k ->
+                        val o = sorted[k]
+                        !o.isRing && o.timeMs > last.timeMs && abs(o.timeMs - target) <= tol * beat &&
+                            max(hi, o.peakDb) - min(lo, o.peakDb) <= t.handlingSpreadDb
+                    }.minByOrNull { abs(sorted[it].timeMs - target) } ?: break
+                    beat = 0.5 * beat + 0.5 * (sorted[next].timeMs - last.timeMs)
+                    chain += next
+                }
+                if (chain.size >= t.handlingMinTaps) chain.forEach { flag[it] = true }
+            }
         }
         return sorted.mapIndexed { i, o -> if (flag[i]) o.copy(isHandling = true) else o }
     }
@@ -248,6 +287,10 @@ object AudioAnalyzer {
             var j = i + 1
             while (j < sorted.size && sorted[j].timeMs - first.timeMs < minGap) j++ // stick/mat noise of the same release
             val impact = sorted.getOrNull(j)?.takeIf { it.timeMs - first.timeMs <= maxGap }
+            if (impact != null && !impact.isRing && impact.peakDb - first.peakDb >= t.louderReleaseDb) {
+                i = j // the louder sound is the release; start the shot there
+                continue
+            }
             add(first.timeMs, impact)
             i = if (impact != null) skipUntil(sorted, j + 1, impact.timeMs + t.settleMs) else j
         }

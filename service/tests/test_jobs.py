@@ -380,6 +380,35 @@ def test_stickhandling_taps_are_not_shots():
     assert shot.releaseMs == pytest.approx(t + 450, abs=2) and shot.mph == pytest.approx(40, abs=1.5)
 
 
+def test_stickhandling_is_followed_through_other_sounds():
+    # The previous shot hits the net while the next puck is being handled: that impact lands between taps.
+    taps = [audio.Onset(t, -12.0, 0.0, 0.0, False) for t in (750.0, 962.0, 1191.0, 1417.0)]
+    impact = audio.Onset(853.0, -9.8, 0.0, 0.0, False)
+    release = audio.Onset(1_920.0, 0.0, 0.0, 0.0, False)
+    marked = audio.mark_handling(taps + [impact, release])
+    assert [o.timeMs for o in marked if o.isHandling] == [750.0, 962.0, 1191.0, 1417.0]
+
+
+def test_taps_during_a_ringing_post_are_not_posts():
+    c = Clip(4)
+    c.ping(1_000, 0.5)          # crossbar rings for about half a second
+    c.click(1_150, 0.25)        # stickhandling the next puck while it rings
+    c.click(1_370, 0.25)
+    rings = [o for o in audio.detect_onsets(c.s, SR, 0.0) if o.isRing]
+    assert len(rings) == 1 and rings[0].timeMs == pytest.approx(1_000, abs=2)
+
+
+def test_a_stray_tap_before_a_shot_is_not_its_release():
+    def on(t, db, ring=False):
+        return audio.Onset(t, db, 200.0 if ring else 0.0, 0.0, ring)
+
+    (shot,) = audio.pair_shots([on(74, -12.0), on(619, -1.5), on(855, -9.8)], GEOM)
+    assert (shot.releaseMs, shot.impactMs) == (619, 855)
+    # A loud post after a quiet release is still that shot.
+    (post,) = audio.pair_shots([on(0, -14.0), on(300, -2.0, ring=True)], GEOM)
+    assert post.releaseMs == 0 and post.outcome == "POST"
+
+
 def test_release_impact_and_rattle_are_not_handling():
     c = Clip(3)
     c.click(500, 0.8)
@@ -566,3 +595,48 @@ def test_mediapipe_runs_on_a_clip(tmp_path):
     synth.render(path, synth.make_camera(), synth.default_shots()[:1], fps=30, duration=1.0)
     frames, aspect = posetrack.track(path)
     assert len(frames) >= 15 and aspect == pytest.approx(1280 / 720)
+
+
+def _have_hevc() -> bool:
+    if not HAVE_FFMPEG:
+        return False
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return "libx265" in out
+
+
+@pytest.mark.skipif(not _have_hevc(), reason="needs ffmpeg with libx265")
+def test_basement_session_saved_like_an_iphone_clip(tmp_path):
+    """A home session end to end: HEVC .MOV with AAC sound, a green biscuit on grey tiles, flickering lights,
+    stickhandling between every shot (some of it while the last shot is still hitting the net), and a crossbar
+    that rings while the next puck is being handled."""
+    from test_vision import heard_ms
+
+    cam = home_camera()
+    video, wav, mov = str(tmp_path / "v.mp4"), str(tmp_path / "a.wav"), str(tmp_path / "IMG_0001.MOV")
+    # 240 fps, as iPhone slo-mo records. (At 120 fps with this much flicker the crossbar shot isn't tracked; it is
+    # still heard, so it comes back as a post without a placement.)
+    synth.render(video, cam, HOME_SHOTS, net=HOME_NET, fps=240.0, backdrop=(40, 40, 40), floor=(120, 120, 120),
+                 puck=(60, 128, 120), flicker=0.08)
+    sound, rng = Clip(7.2), np.random.default_rng(5)
+    for shot, hit in zip(HOME_SHOTS, heard_ms(cam, HOME_SHOTS)):
+        t = shot.t_release * 1000 - 1150
+        for _ in range(4):
+            if t > 30:
+                sound.click(t, 0.22 * (1 + 0.1 * rng.standard_normal()))
+            t += 220 + rng.normal(0, 15)
+        sound.click(shot.t_release * 1000 + 20, 0.8)
+        (sound.ping if shot.target_up_in >= 44 else sound.click)(hit, 0.45)
+    _write_wav(wav, sound.s)
+    # High quality, like the iPhone's slo-mo bitrate. Heavy compression smears colour, and this green puck is the same
+    # brightness as the tiles, so colour is all that sets it apart (see "Filming requirements" in the README).
+    subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-i", wav, "-c:v", "libx265", "-tag:v", "hvc1", "-crf", "18",
+                    "-x265-params", "log-level=error", "-c:a", "aac", "-shortest", mov], check=True)
+
+    res = jobs._shooting(mov, {"distance_ft": 15, "fov_long_deg": 66, "net": HOME_NET.to_json()})
+    assert [s["call"] for s in res["shots"]] == HOME_CALLS
+    assert res["shots"][3]["heardRing"]
+    for got, want in zip(res["shots"], HOME_SHOTS):
+        assert got["netXIn"] == pytest.approx(want.target_x_in, abs=2.0)
+        assert got["mph"] == pytest.approx(want.speed_mph, rel=0.2)
+    assert sum(o["isHandling"] for o in res["audio"]["onsets"]) >= 12
+    assert res["audio"]["netWidthIn"] == 54.0

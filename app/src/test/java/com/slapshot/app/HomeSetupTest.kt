@@ -42,6 +42,23 @@ class HomeSetupTest {
         assertTrue(AudioAnalyzer.pairShots(taps + release + impact, geometry).size > 1)
     }
 
+    @Test fun stickhandlingIsFollowedThroughOtherSounds() {
+        // The previous shot hits the net while the next puck is being handled: that impact lands between taps.
+        val taps = listOf(750.0, 962.0, 1_191.0, 1_417.0).map { tap(it) }
+        val marked = AudioAnalyzer.markHandling(taps + tap(853.0, -9.8) + tap(1_920.0, 0.0))
+        assertEquals(listOf(750.0, 962.0, 1_191.0, 1_417.0), marked.filter { it.isHandling }.map { it.timeMs })
+    }
+
+    @Test fun aStrayTapBeforeAShotIsNotItsRelease() {
+        val shot = AudioAnalyzer.pairShots(listOf(tap(74.0, -12.0), tap(619.0, -1.5), tap(855.0, -9.8)), geometry).single()
+        assertEquals(619.0, shot.releaseMs!!, 0.0)
+        assertEquals(855.0, shot.impactMs!!, 0.0)
+        // A loud post after a quiet release is still that shot.
+        val post = AudioAnalyzer.pairShots(listOf(tap(0.0, -14.0), Onset(300.0, -2.0, 200.0, 3_000.0, true)), geometry).single()
+        assertEquals(0.0, post.releaseMs!!, 0.0)
+        assertEquals(ShotOutcome.POST, post.outcome)
+    }
+
     @Test fun releaseImpactAndRattleAreNotStickhandling() {
         val marked = AudioAnalyzer.markHandling(listOf(tap(0.0, -2.0), tap(250.0, -6.0), tap(500.0, -8.0)))
         assertFalse(marked.any { it.isHandling })
