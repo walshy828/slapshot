@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type Me, type Player, type ShotType } from "../api";
+import { Phases, VideoCarousel } from "../components/ShotGuide";
 import { TopBar } from "../components/TopBar";
 import { activePlayerId, fmtBytes, go, SHOT_TYPES } from "../lib";
 
-export function NewTechnique({ me }: { me: Me }) {
+const GUIDE_HIDDEN = "slapshot.guideHidden";
+
+export function NewTechnique({ me, initial }: { me: Me; initial?: string }) {
   const [player, setPlayer] = useState<Player | null>(null);
-  const [shotType, setShotType] = useState<ShotType>("WRIST");
+  const [shotType, setShotType] = useState<ShotType>(SHOT_TYPES.find((t) => t.key.toLowerCase() === initial)?.key ?? "WRIST");
+  const [guide, setGuide] = useState(localStorage.getItem(GUIDE_HIDDEN) !== "1");
   const [mode, setMode] = useState<"ai" | "local">(me.ai ? "ai" : "local");
   const [upload, setUpload] = useState<{ file: File; fraction: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -16,6 +20,11 @@ export function NewTechnique({ me }: { me: Me }) {
     if (!id) return setError("Choose a player on the home screen first.");
     api.player(id).then(setPlayer, (e) => setError(e.message));
   }, []);
+
+  const toggleGuide = (on: boolean) => {
+    setGuide(on);
+    localStorage.setItem(GUIDE_HIDDEN, on ? "0" : "1");
+  };
 
   const send = async (file: File | undefined) => {
     if (!file || !player) return;
@@ -57,6 +66,21 @@ export function NewTechnique({ me }: { me: Me }) {
             <button class={`chip ${shotType === t.key ? "on" : ""}`} onClick={() => setShotType(t.key)}>{t.label}</button>
           ))}
         </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style={{ justifyContent: "space-between", marginBottom: guide ? 10 : 0 }}>
+          <h3 style={{ margin: 0, flex: "none" }}>Watch it first</h3>
+          <button class="linkish" style={{ flex: "none", padding: 0 }} onClick={() => toggleGuide(!guide)}>{guide ? "Hide" : "Show"}</button>
+        </div>
+        {guide && (
+          <>
+            <VideoCarousel shotType={shotType} />
+            <h3 style={{ marginTop: 14 }}>Picture it</h3>
+            <Phases shotType={shotType} />
+            <a class="linkish" href={`#/guide/${shotType.toLowerCase()}`}>Drills and more videos ›</a>
+          </>
+        )}
       </div>
 
       <div class="card">

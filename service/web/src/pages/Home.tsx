@@ -94,6 +94,7 @@ export function Home() {
 
       <div class="actions" style={{ marginBottom: 14 }}>
         <a class="btn secondary" href="#/progress">Progress</a>
+        <a class="btn secondary" href="#/guide">Shot guides</a>
         {player && <a class="btn secondary" href={`#/players/${player.id}`}>Edit player</a>}
       </div>
 

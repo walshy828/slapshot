@@ -207,7 +207,10 @@ function Checkpoints({ ref_, keyName, shotType, open = false }: { ref_: Referenc
       {shown && (
         <div style={{ marginTop: 6 }}>
           <ul class="tips">{c.checkpoints[shotType].map((x) => <li>{x}</li>)}</ul>
-          <a href={c.watch[shotType]} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13 }}>Watch examples ↗</a>
+          <div class="row" style={{ gap: 16, fontSize: 13 }}>
+            <a href={`#/guide/${shotType.toLowerCase()}`} style={{ flex: "none" }}>{shotLabel(shotType)} shot guide and drills ›</a>
+            <a href={c.watch[shotType]} target="_blank" rel="noopener noreferrer" style={{ flex: "none" }}>Search YouTube ↗</a>
+          </div>
         </div>
       )}
     </div>
