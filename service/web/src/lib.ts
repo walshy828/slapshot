@@ -119,11 +119,26 @@ export function verdict(score: number): string {
 }
 export const scoreColor = (score: number) => (score >= 7.5 ? "var(--goal)" : score >= 5 ? "var(--iron)" : "var(--miss)");
 
-/** A body-angle value as the app shows it: 52°, 1.5×, 75%. */
+/** A body measurement as the app shows it: 52°, 1.5×, 75%, 0.42 s, 0.12×, +0.3×. */
 export function fmtMetric(key: string, v: number): string {
   if (key === "stance_width") return `${v.toFixed(1)}×`;
   if (key === "weight_shift") return `${Math.round(v * 100)}%`;
+  if (key === "release_time") return `${v.toFixed(2)} s`;
+  if (key === "finish_balance") return `${v.toFixed(2)}×`;
+  if (key === "follow_through_height") return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}×`;
   return `${Math.round(v)}°`;
+}
+
+/** Metrics where less is always better; their target is shown as a ceiling, e.g. "≤0.60 s". */
+export const ONE_SIDED = new Set(["release_time", "finish_balance"]);
+
+/** How a metric reads in a before/after table: value scale, decimals and suffix. */
+export function metricDisplay(key: string): { scale: number; digits: number; suffix: string } {
+  if (key === "weight_shift") return { scale: 100, digits: 0, suffix: "%" };
+  if (key === "stance_width" || key === "follow_through_height") return { scale: 1, digits: 1, suffix: "×" };
+  if (key === "finish_balance") return { scale: 1, digits: 2, suffix: "×" };
+  if (key === "release_time") return { scale: 1, digits: 2, suffix: " s" };
+  return { scale: 1, digits: 0, suffix: "°" };
 }
 
 /** "+0.6", "−2", or "±0.0" when the change rounds to nothing. */

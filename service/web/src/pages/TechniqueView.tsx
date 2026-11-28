@@ -3,7 +3,7 @@ import { api, mediaUrl, type Player, type Reference, type ShotType, type Techniq
 import { ScoreRing } from "../components/Charts";
 import { PoseReplay } from "../components/PoseReplay";
 import { TopBar } from "../components/TopBar";
-import { deltaClass, fmtDate, fmtMetric, go, scoreColor, shotLabel, signed, verdict } from "../lib";
+import { deltaClass, fmtDate, fmtMetric, go, ONE_SIDED, scoreColor, shotLabel, signed, verdict } from "../lib";
 
 export function TechniqueView({ id }: { id: number }) {
   const [t, setT] = useState<TechniqueSession | null>(null);
@@ -242,7 +242,8 @@ function BodyAngles({ pose, shotType, ref_ }: { pose: NonNullable<TechniqueSessi
             const from = lo - span * 0.6;
             const to = hi + span * 0.6;
             const pos = (x: number) => `${Math.max(0, Math.min(100, ((x - from) / (to - from)) * 100))}%`;
-            const inRange = v >= lo && v <= hi;
+            const oneSided = ONE_SIDED.has(m.key);
+            const inRange = (oneSided || v >= lo) && v <= hi;
             return (
               <div class="bar-row">
                 <div class="top"><span>{m.label}</span><b class={inRange ? "good" : "bad"}>{fmtMetric(m.key, v)}</b></div>
@@ -251,7 +252,7 @@ function BodyAngles({ pose, shotType, ref_ }: { pose: NonNullable<TechniqueSessi
                   <div class="mark" style={{ left: pos(v) }} />
                 </div>
                 <div class="hint" style={{ marginTop: 2 }}>
-                  {inRange ? "In range" : v < lo ? "Below target" : "Above target"} · target {fmtMetric(m.key, lo)}–{fmtMetric(m.key, hi)} · {m.explain}
+                  {inRange ? "In range" : v > hi ? "Above target" : "Below target"} · target {oneSided ? `≤${fmtMetric(m.key, hi)}` : `${fmtMetric(m.key, lo)}–${fmtMetric(m.key, hi)}`} · {m.explain}
                 </div>
               </div>
             );

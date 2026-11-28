@@ -223,6 +223,64 @@ def test_local_scorer_scores_only_pose_categories():
     assert pose.metric_score(0, 40, 60) == 1.0
 
 
+def test_release_time_finish_and_follow_through_are_measured():
+    s = pose.analyze(synthetic_clip(), "RIGHT", 1.0)
+    # Load is the first back-weighted frame, 0.5 s before each release; the image hips never move after the finish.
+    assert s.metrics["release_time"] == pytest.approx(0.5)
+    assert s.metrics["finish_balance"] == pytest.approx(0.0, abs=1e-9)
+    assert s.metrics["follow_through_height"] == pytest.approx(-1.0, abs=1e-4)  # bottom hand at hip height
+    assert pose.fmt("release_time", 0.5) == "0.50 s" and pose.fmt_range("release_time", pose.SNAP) == "≤0.35 s"
+    assert pose.fmt("follow_through_height", 0.34) == "+0.3×" and pose.fmt("finish_balance", 0.123) == "0.12×"
+
+
+def test_drifting_after_the_finish_is_caught():
+    frames = synthetic_clip()
+    drifted = []
+    for f in frames:
+        shift = 0.1 if 1_050 <= f.t_ms <= 1_400 else 0.0  # hips slide 0.1 of the frame, half a torso, after the first shot
+        img = list(f.image)
+        img[Lm.L_HIP], img[Lm.R_HIP] = P3(0.45 + shift, 0.5), P3(0.55 + shift, 0.5)
+        drifted.append(PoseFrame(f.t_ms, img, f.world))
+    s = pose.analyze(drifted, "RIGHT", 1.0)
+    assert s.shots[0].metrics["finish_balance"] == pytest.approx(0.5, abs=1e-6)
+    assert s.shots[1].metrics["finish_balance"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_one_sided_metrics_reward_less():
+    assert pose.one_sided_score(0.0, 0.0, 0.6) == 10 and pose.one_sided_score(0.6, 0.0, 0.6) == pytest.approx(8)
+    assert pose.one_sided_score(1.2, 0.0, 0.6) == pytest.approx(1.0)
+    assert pose.status("release_time", pose.WRIST, -0.1) == "IN_RANGE"
+    assert pose.status("release_time", pose.SNAP, 0.5) == "HIGH"
+    assert pose.status("follow_through_height", pose.WRIST, -1.5) == "LOW"
+    for key in pose.ONE_SIDED:
+        assert pose.tip(key, "LOW") == pose.tip(key, "HIGH")
+
+
+def _shots(values: list[float]) -> pose.PoseSummary:
+    shots = [pose.ShotPose(i * 2_000, 0, 0, {"back_knee_load": v}) for i, v in enumerate(values)]
+    return pose.PoseSummary(0, 0, shots, {})
+
+
+def test_consistency_needs_three_shots_and_drops_with_spread():
+    assert pose.consistency(_shots([50, 50]), pose.WRIST) is None
+    assert pose.consistency(_shots([50, 50, 50]), pose.WRIST) == 10
+    wild = pose.consistency(_shots([20, 50, 80]), pose.WRIST)  # back-knee SD 30° on a 35° range
+    assert wild is not None and wild < 5
+
+
+def test_each_shot_uses_the_session_weights():
+    s = pose.analyze(synthetic_clip(), "RIGHT", 1.0)
+    a = pose.local_score(s, pose.SLAP)
+    for sh, out in zip(s.shots, a.shots):
+        assert out["score"] == pytest.approx(coach.overall(pose.SLAP, pose.category_scores(sh.metrics, pose.SLAP)))
+
+
+def test_snap_weight_guidance_agrees_with_the_shot_guide():
+    p = coach.prompt(coach.Player.from_json(PLAYER), pose.SNAP)
+    assert "leg nearest the blade" not in p and "front foot" in p
+    assert coach.RUBRIC_VERSION == 5
+
+
 def test_saved_track_matches_app_format():
     frames = synthetic_clip()
     s = pose.analyze(frames, "RIGHT", 1.0)

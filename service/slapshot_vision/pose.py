@@ -162,12 +162,24 @@ METRICS = [
     PoseMetric("stance_width", "Stance width", "× shoulders", "Distance between the ankles compared with shoulder width."),
     PoseMetric("weight_shift", "Weight transfer", "of stance", "How far the hips travel from back foot toward front foot through the shot."),
     PoseMetric("shoulder_turn", "Shoulder turn (approx.)", "°", "How far the shoulders rotate from load to finish. Uses estimated depth, so treat it as rough."),
+    PoseMetric("release_time", "Release time", "s", "Time from the deepest load on the back leg to the puck leaving the stick. Quicker gives the goalie less time to set."),
+    PoseMetric("finish_balance", "Finish balance (sway)", "× torso", "How far the hips keep drifting after the finish. A held, balanced finish barely moves."),
+    PoseMetric("follow_through_height", "Follow-through height", "× torso", "Bottom hand at the finish, above (+) or below (−) the shoulders. Sets the height of the shot."),
 ]
 _METRIC = {m.key: m for m in METRICS}
+
+#: Metrics where less is always better: the range's low end is the ideal and only HIGH counts as a miss.
+ONE_SIDED = {"release_time", "finish_balance"}
 
 
 def target_range(key: str, shot_type: str) -> tuple[float, float] | None:
     """Starting target ranges: coaching rules of thumb, not published standards."""
+    if key == "release_time":
+        return (0.0, {WRIST: 0.6, SNAP: 0.35, SLAP: 0.8}[shot_type])
+    if key == "finish_balance":
+        return (0.0, 0.3)
+    if key == "follow_through_height":
+        return (-1.0, {WRIST: 0.6, SNAP: 0.4, SLAP: 0.8}[shot_type])
     if key == "back_knee_load":
         return (25.0, 60.0) if shot_type == SNAP else (35.0, 70.0)
     if key == "front_knee_release":
@@ -187,7 +199,9 @@ def status(key: str, shot_type: str, value: float) -> str | None:
     r = target_range(key, shot_type)
     if r is None:
         return None
-    return "LOW" if value < r[0] else "HIGH" if value > r[1] else "IN_RANGE"
+    if value > r[1]:
+        return "HIGH"
+    return "LOW" if value < r[0] and key not in ONE_SIDED else "IN_RANGE"
 
 
 def _round(x: float) -> int:
@@ -199,12 +213,20 @@ def fmt(key: str, value: float) -> str:
         return f"{value:.1f}×"
     if key == "weight_shift":
         return f"{_round(value * 100)}%"
+    if key == "release_time":
+        return f"{value:.2f} s"
+    if key == "finish_balance":
+        return f"{value:.2f}×"
+    if key == "follow_through_height":
+        return f"{value:+.1f}×"
     return f"{_round(value)}°"
 
 
 def fmt_range(key: str, shot_type: str) -> str:
     r = target_range(key, shot_type)
-    return f"{fmt(key, r[0])}–{fmt(key, r[1])}" if r else ""
+    if r is None:
+        return ""
+    return f"≤{fmt(key, r[1])}" if key in ONE_SIDED else f"{fmt(key, r[0])}–{fmt(key, r[1])}"
 
 
 # --- shots --------------------------------------------------------------------------------------------------
@@ -233,6 +255,10 @@ MIN_VISIBILITY = 0.5
 MIN_PEAK_GAP_MS = 1_500
 LOAD_WINDOW_MS = 1_000
 FINISH_WINDOW_MS = 600
+#: How long after the finish the hips are watched for drift.
+HOLD_WINDOW_MS = 400
+#: Fewer shots than this is too few to judge how alike they are.
+MIN_CONSISTENCY_SHOTS = 3
 #: Torso lengths per second below which hand movement is not treated as a shot.
 MIN_RELEASE_SPEED = 3.0
 
@@ -297,7 +323,7 @@ def analyze(frames: list[PoseFrame], shoots: str, aspect: float) -> PoseSummary:
     s = Sides.of(shoots)
     with_player = sum(1 for f in frames if _usable(f, s))
     speeds = hand_speeds(frames, s, aspect)
-    shots = [sh for sh in (_shot_at(frames, i, s) for i in find_releases(frames, speeds)) if sh is not None]
+    shots = [sh for sh in (_shot_at(frames, i, s, aspect) for i in find_releases(frames, speeds)) if sh is not None]
     keys = []
     for sh in shots:
         keys += [k for k in sh.metrics if k not in keys]
@@ -309,7 +335,31 @@ def analyze(frames: list[PoseFrame], shoots: str, aspect: float) -> PoseSummary:
     return PoseSummary(len(frames), with_player, shots, medians)
 
 
-def _shot_at(frames: list[PoseFrame], release: int, s: Sides) -> ShotPose | None:
+def follow_through_height(w: list[P3], s: Sides) -> float:
+    """Bottom hand above (+) or below (−) the shoulder centre, in torso lengths. World y points down."""
+    sh = mid(w[Lm.L_SHOULDER], w[Lm.R_SHOULDER])
+    torso = dist(sh, mid(w[Lm.L_HIP], w[Lm.R_HIP]))
+    return math.nan if torso == 0 else (sh.y - w[s.bottom_wrist].y) / torso
+
+
+def finish_sway(frames: list[PoseFrame], finish: int, s: Sides, aspect: float) -> float:
+    """
+    Furthest the hip centre drifts in the image during the HOLD_WINDOW_MS after the finish, in torso lengths.
+    World landmarks are centred on the hips, so this has to use image positions. NaN when too few frames follow.
+    """
+    def px(p: P3) -> P3:
+        return P3(p.x * aspect, p.y)
+
+    f0 = frames[finish]
+    start = px(mid(f0.image[Lm.L_HIP], f0.image[Lm.R_HIP]))
+    torso = dist(px(mid(f0.image[Lm.L_SHOULDER], f0.image[Lm.R_SHOULDER])), start)
+    later = [f for f in frames if f0.t_ms < f.t_ms <= f0.t_ms + HOLD_WINDOW_MS and _usable(f, s)]
+    if torso <= 0 or len(later) < 2:
+        return math.nan
+    return max(dist(px(mid(f.image[Lm.L_HIP], f.image[Lm.R_HIP])), start) for f in later) / torso
+
+
+def _shot_at(frames: list[PoseFrame], release: int, s: Sides, aspect: float) -> ShotPose | None:
     r = frames[release]
     if not _usable(r, s):
         return None
@@ -335,6 +385,10 @@ def _shot_at(frames: list[PoseFrame], release: int, s: Sides) -> ShotPose | None
         "stance_width": stance_ratio(rw),
         "weight_shift": wp(finish) - wp(load),
         "shoulder_turn": yaw_delta(shoulder_yaw(fw), shoulder_yaw(lw)),
+        # No load frame before the release leaves nothing to time.
+        "release_time": (r.t_ms - frames[load].t_ms) / 1000.0 if load != release else math.nan,
+        "finish_balance": finish_sway(frames, finish, s, aspect),
+        "follow_through_height": follow_through_height(fw, s),
     }
     return ShotPose(r.t_ms, frames[load].t_ms, frames[finish].t_ms, {k: v for k, v in m.items() if math.isfinite(v)})
 
@@ -362,6 +416,9 @@ def prompt_context(summary: PoseSummary, shot_type: str) -> str | None:
         f"- {m.label}: {fmt(m.key, summary.metrics[m.key])} (typical {fmt_range(m.key, shot_type)}). {m.explain}"
         for m in METRICS if m.key in summary.metrics
     ]
+    c = consistency(summary, shot_type)
+    if c is not None:
+        lines.append(f"- Shot-to-shot consistency: {c:.1f}/10 (how alike the body measurements are from rep to rep; elite shooters repeat closely).")
     return (f"On-device pose tracking found {len(summary.shots)} shot(s). Median measurements across those shots:\n"
             + "\n".join(lines))
 
@@ -394,13 +451,15 @@ def saved_track(frames: list[PoseFrame], summary: PoseSummary, shoots: str, aspe
 
 # --- scoring without AI -------------------------------------------------------------------------------------
 
-LOCAL_MODEL_NAME = "on-device pose v1"
+LOCAL_MODEL_NAME = "on-device pose v2"
 
-#: Rubric category → metrics that feed it.
+#: Rubric category → metrics that feed it. Release is judged on timing alone and follow-through on hand height.
 CATEGORY_METRICS = {
-    "stance_balance": ["stance_width", "front_knee_release", "trunk_lean"],
+    "stance_balance": ["stance_width", "front_knee_release", "trunk_lean", "finish_balance"],
     "weight_transfer": ["weight_shift", "back_knee_load"],
     "rotation": ["shoulder_turn"],
+    "release": ["release_time"],
+    "follow_through": ["follow_through_height"],
 }
 
 
@@ -416,9 +475,56 @@ def metric_score(value: float, low: float, high: float) -> float:
     return max(1.0, 8.0 - 8.0 * d / width)
 
 
+def one_sided_score(value: float, low: float, high: float) -> float:
+    """0-10 where less is better: 10 at or below low, 8 at high, then the same fall-off as metric_score."""
+    width = high - low
+    if width <= 0:
+        return 5.0
+    if value <= low:
+        return 10.0
+    if value <= high:
+        return 10.0 - 2.0 * (value - low) / width
+    return max(1.0, 8.0 - 8.0 * (value - high) / width)
+
+
 def _score(key: str, value: float, shot_type: str) -> float | None:
     r = target_range(key, shot_type)
-    return metric_score(value, *r) if r else None
+    if r is None:
+        return None
+    return one_sided_score(value, *r) if key in ONE_SIDED else metric_score(value, *r)
+
+
+def category_scores(metrics: dict[str, float], shot_type: str) -> list[dict]:
+    """Each rubric category pose can see, scored as the mean of its metrics, with a note citing them."""
+    out = []
+    for cat, keys in CATEGORY_METRICS.items():
+        parts = [(k, metrics[k], sc) for k in keys if k in metrics and (sc := _score(k, metrics[k], shot_type)) is not None]
+        if not parts:
+            continue
+        note = "; ".join(f"{_METRIC[k].label}: {fmt(k, v)} (target {fmt_range(k, shot_type)})" for k, v, _ in parts)
+        out.append({"key": cat, "score": sum(p[2] for p in parts) / len(parts), "note": note})
+    return out
+
+
+def consistency(summary: PoseSummary, shot_type: str) -> float | None:
+    """
+    0-10 for how alike the shots are: the mean spread (standard deviation) of each metric across shots, as a share of
+    its target range. 10 at a spread of 0.1 range-widths or less, falling to 1 at 0.85. None with too few shots.
+    """
+    if len(summary.shots) < MIN_CONSISTENCY_SHOTS:
+        return None
+    spreads = []
+    for m in METRICS:
+        r = target_range(m.key, shot_type)
+        vals = [sh.metrics[m.key] for sh in summary.shots if m.key in sh.metrics]
+        if r is None or r[1] <= r[0] or len(vals) < MIN_CONSISTENCY_SHOTS:
+            continue
+        mean = sum(vals) / len(vals)
+        sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / (len(vals) - 1))
+        spreads.append(sd / (r[1] - r[0]))
+    if not spreads:
+        return None
+    return max(1.0, min(10.0, 10.0 - 12.0 * (sum(spreads) / len(spreads) - 0.1)))
 
 
 @dataclass(frozen=True)
@@ -477,7 +583,30 @@ _TIPS = {
         "Turn the shoulders more: start sideways to the target and finish with your chest facing it.",
         "Medicine-ball or stick rotations 3 × 12 each side, then 10 shots focusing on finishing chest-to-target.",
     ),
+    ("follow_through_height", True): Tip(
+        "Your hands stop low after the puck leaves. Follow through toward the target so the blade finishes pointing where you aimed.",
+        "Point-and-hold: shoot and freeze with the blade pointing at the target for 2 s. 3 × 10, picking a new target each set.",
+    ),
+    ("follow_through_height", False): Tip(
+        "Your hands finish very high, which sends shots over the net. Finish around chest height unless you're aiming high.",
+        "Target ladder: 5 pucks each at low glove, low blocker, high blocker, high glove, changing only how high you finish.",
+    ),
 }
+_QUICK_RELEASE = Tip(
+    "The puck takes a long time to leave the stick after you load. Shorten the draw and release as soon as the weight shifts.",
+    "Catch-and-release: pass off a wall or rebounder and shoot within a 'one' count of the catch. 3 × 10.",
+)
+_HOLD_FINISH = Tip(
+    "You keep drifting after the shot. Finish balanced over the front foot and hold it.",
+    "Shoot-and-freeze: hold the finish on the front leg for 2 s without stepping or swaying. 3 × 10, then single-leg holds 3 × 20 s.",
+)
+for _st in (True, False):
+    _TIPS[("release_time", _st)] = _QUICK_RELEASE
+    _TIPS[("finish_balance", _st)] = _HOLD_FINISH
+CONSISTENCY_TIP = Tip(
+    "Your body position changes a lot from shot to shot. Use the same setup every rep so the good shots become the usual ones.",
+    "Same-spot reps: tape marks for both feet and the puck, then 3 × 10 to one target from the exact same setup.",
+)
 _OVER_ROTATING = Tip(
     "You're over-rotating; finish with the chest facing the target, not past it.",
     "Shoot 3 × 10 and freeze the finish, checking the chest points at the target.",
@@ -508,9 +637,10 @@ class ShotAnalysis:
 
 def local_score(summary: PoseSummary, shot_type: str) -> ShotAnalysis:
     """
-    Scores technique from measured body angles alone. Only the categories pose tracking can see are scored;
-    release, stick loading, puck position and follow-through need the stick and puck and are left out.
+    Scores technique from measured body angles alone. Only the categories pose tracking can see are scored: release
+    on timing and follow-through on hand height. Stick loading and puck position need the stick and puck and are left out.
     """
+    from .coach import overall  # coach imports this module, so import it late
     if not summary.shots or not summary.metrics:
         return ShotAnalysis(
             videoUsable=False,
@@ -521,14 +651,7 @@ def local_score(summary: PoseSummary, shot_type: str) -> ShotAnalysis:
             ),
         )
     m = summary.metrics
-
-    categories = []
-    for cat, keys in CATEGORY_METRICS.items():
-        parts = [(k, m[k], sc) for k in keys if k in m and (sc := _score(k, m[k], shot_type)) is not None]
-        if not parts:
-            continue
-        note = "; ".join(f"{_METRIC[k].label}: {fmt(k, v)} (target {fmt_range(k, shot_type)})" for k, v, _ in parts)
-        categories.append({"key": cat, "score": sum(p[2] for p in parts) / len(parts), "note": note})
+    categories = category_scores(m, shot_type)
 
     scored = [(pm, m[pm.key], st) for pm in METRICS if pm.key in m and (st := status(pm.key, shot_type, m[pm.key])) is not None]
     strengths = [f"{pm.label} is in the target range ({fmt(pm.key, v)})" for pm, v, st in scored if st == "IN_RANGE"][:3]
@@ -542,19 +665,29 @@ def local_score(summary: PoseSummary, shot_type: str) -> ShotAnalysis:
         t = tip(pm.key, st)
         cat = next((c for c, keys in CATEGORY_METRICS.items() if pm.key in keys), "")
         recs.append({"priority": i + 1, "text": t.cue, "drill": t.drill, "categoryKey": cat})
+
+    c = consistency(summary, shot_type)
+    if c is not None and c >= 7.5 and len(strengths) < 3:
+        strengths.append(f"Shots look alike from rep to rep (consistency {c:.1f}/10)")
+    if c is not None and c < 5.0:
+        weaknesses = weaknesses[:2] + [f"Shots vary a lot from rep to rep (consistency {c:.1f}/10)"]
+        if len(recs) < 3:
+            recs.append({"priority": len(recs) + 1, "text": CONSISTENCY_TIP.cue, "drill": CONSISTENCY_TIP.drill,
+                         "categoryKey": "stance_balance"})
     if not recs:
         recs = [{"priority": 1, "text": MAINTAIN.cue, "drill": MAINTAIN.drill, "categoryKey": "weight_transfer"}]
 
-    shots = []
-    for i, sh in enumerate(summary.shots):
-        vals = [v for v in (_score(k, x, shot_type) for k, x in sh.metrics.items()) if v is not None]
-        shots.append({"index": i + 1, "score": sum(vals) / len(vals) if vals else 0.0, "note": ""})
+    # Each shot is scored the way the session is: per-category, then the shot type's category weights.
+    shots = [{"index": i + 1, "score": overall(shot_type, category_scores(sh.metrics, shot_type)), "note": ""}
+             for i, sh in enumerate(summary.shots)]
     in_range = sum(1 for x in scored if x[2] == "IN_RANGE")
+    steady = f" Consistency across shots: {c:.1f}/10." if c is not None else ""
     return ShotAnalysis(
         videoUsable=True,
         shotsDetected=len(summary.shots),
         summary=(f"On-device review of {len(summary.shots)} shot(s): {in_range} of {len(scored)} body measurements are in the "
-                 "target range. Release, stick and puck aren't scored in this mode; switch to AI review in Settings for those."),
+                 f"target range.{steady} Release is judged on timing and follow-through on hand height; stick loading and puck "
+                 "position aren't scored in this mode, so switch to AI review in Settings for those."),
         shots=shots,
         categories=categories,
         strengths=strengths,

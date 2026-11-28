@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from slapshot_vision import auth, jobs, synth
+from slapshot_vision import auth, jobs, pose, synth
 
 PLAYER = {"name": "Sam", "birthYear": 2014, "position": "FORWARD", "shoots": "LEFT", "heightCm": 150,
           "weightKg": 42, "level": "PEEWEE", "yearsPlaying": 4, "goal": "Quicker release"}
@@ -196,7 +196,7 @@ def test_technique_check_without_ai_is_saved(web, monkeypatch):
     assert r.status_code == 202, r.text
     t = web.get(f"/api/technique/{r.json()['id']}").json()
     assert t["status"] == "done" and t["mode"] == "local" and t["shotType"] == "WRIST" and t["surface"] == "SYNTHETIC"
-    assert t["overall"] is not None and set(t["categories"]) == {"stance_balance", "weight_transfer", "rotation"}
+    assert t["overall"] is not None and set(t["categories"]) == set(pose.CATEGORY_METRICS)
     assert [s["releaseMs"] for s in t["result"]["pose"]["shots"]] == [1000, 3000]
     listed = web.get(f"/api/players/{player['id']}/technique").json()
     assert [x["id"] for x in listed] == [t["id"]] and "result" not in listed[0]

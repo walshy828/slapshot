@@ -172,13 +172,68 @@ class PoseMathTest {
         val a = LocalScorer.score(summary, ShotType.WRIST)
         assertTrue(a.videoUsable)
         assertEquals(2, a.shotsDetected)
-        assertEquals(setOf("stance_balance", "weight_transfer", "rotation"), a.categories.map { it.key }.toSet())
+        assertEquals(LocalScorer.categoryMetrics.keys, a.categories.map { it.key }.toSet())
         a.categories.forEach { assertTrue(it.score in 1.0..10.0) }
         assertTrue(a.recommendations.isNotEmpty() && a.recommendations.size <= 3)
         val known = Rubric.categories.map { it.key }.toSet()
         a.recommendations.forEach { assertTrue(it.categoryKey in known) }
         // Synthetic clip has straight legs, so knee bend should be flagged.
         assertTrue(a.weaknesses.any { it.contains("knee", ignoreCase = true) })
+    }
+
+    @Test fun releaseTimeFinishAndFollowThroughAreMeasured() {
+        val summary = PoseAnalyzer.analyze(syntheticClip(), Handedness.RIGHT, aspect = 1f)
+        // Load is the first back-weighted frame, 0.5 s before each release; the image hips never move after the finish.
+        assertEquals(0.5, summary.metrics.getValue("release_time"), 1e-9)
+        assertEquals(0.0, summary.metrics.getValue("finish_balance"), 1e-9)
+        assertEquals(-1.0, summary.metrics.getValue("follow_through_height"), 1e-4)
+        assertEquals("≤0.35 s", PoseTargets.formatRange("release_time", ShotType.SNAP))
+    }
+
+    @Test fun driftingAfterTheFinishIsCaught() {
+        val drifted = syntheticClip().map { f ->
+            val shift = if (f.tMs in 1_050L..1_400L) 0.1f else 0f
+            f.copy(image = f.image.toMutableList().also {
+                it[Lm.L_HIP] = P3(0.45f + shift, 0.5f); it[Lm.R_HIP] = P3(0.55f + shift, 0.5f)
+            })
+        }
+        val summary = PoseAnalyzer.analyze(drifted, Handedness.RIGHT, aspect = 1f)
+        assertEquals(0.5, summary.shots[0].metrics.getValue("finish_balance"), 1e-5)
+        assertEquals(0.0, summary.shots[1].metrics.getValue("finish_balance"), 1e-9)
+    }
+
+    @Test fun oneSidedMetricsRewardLess() {
+        assertEquals(10.0, LocalScorer.oneSidedScore(0.0, 0.0, 0.6), 1e-9)
+        assertEquals(8.0, LocalScorer.oneSidedScore(0.6, 0.0, 0.6), 1e-9)
+        assertEquals(1.0, LocalScorer.oneSidedScore(1.2, 0.0, 0.6), 1e-9)
+        assertEquals(RangeStatus.IN_RANGE, PoseTargets.status("release_time", ShotType.WRIST, -0.1))
+        assertEquals(RangeStatus.HIGH, PoseTargets.status("release_time", ShotType.SNAP, 0.5))
+        assertEquals(RangeStatus.LOW, PoseTargets.status("follow_through_height", ShotType.WRIST, -1.5))
+    }
+
+    @Test fun consistencyNeedsThreeShotsAndDropsWithSpread() {
+        fun shots(vararg v: Double) = PoseSummary(0, 0, v.mapIndexed { i, x -> ShotPose(i * 2_000L, 0, 0, mapOf("back_knee_load" to x)) }, emptyMap())
+        assertNull(LocalScorer.consistency(shots(50.0, 50.0), ShotType.WRIST))
+        assertEquals(10.0, LocalScorer.consistency(shots(50.0, 50.0, 50.0), ShotType.WRIST)!!, 1e-9)
+        assertTrue(LocalScorer.consistency(shots(20.0, 50.0, 80.0), ShotType.WRIST)!! < 5.0)
+    }
+
+    @Test fun eachShotUsesTheSessionWeights() {
+        val summary = PoseAnalyzer.analyze(syntheticClip(), Handedness.RIGHT, aspect = 1f)
+        val a = LocalScorer.score(summary, ShotType.SLAP)
+        summary.shots.zip(a.shots).forEach { (s, r) ->
+            assertEquals(Rubric.overall(ShotType.SLAP, LocalScorer.categoryScores(s.metrics, ShotType.SLAP)), r.score, 1e-9)
+        }
+    }
+
+    @Test fun snapWeightGuidanceAgreesWithTheShotGuide() {
+        val player = Player(
+            id = 1, name = "Sam", birthYear = 2012, position = Position.FORWARD, shoots = Handedness.RIGHT,
+            heightCm = 150, weightKg = 40, level = PlayLevel.PEEWEE,
+        )
+        val p = Rubric.prompt(player, ShotType.SNAP)
+        assertTrue(!p.contains("leg nearest the blade") && p.contains("front foot"))
+        assertEquals(5, Rubric.VERSION)
     }
 
     @Test fun localScorerRejectsClipWithoutShots() {

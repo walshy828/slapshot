@@ -13,7 +13,7 @@ import kotlinx.serialization.json.putJsonObject
 
 /** Scoring rubric and prompt. Bump [VERSION] whenever categories, weights or prompt wording change. */
 object Rubric {
-    const val VERSION = 4
+    const val VERSION = 5
 
     data class Category(val key: String, val label: String, val criteria: String)
 
@@ -24,7 +24,7 @@ object Rubric {
         ),
         Category(
             "weight_transfer", "Weight transfer",
-            "Weight loads onto the back side then drives into the front side (wrist/slap), or onto the leg nearest the blade (snap). Timing is smooth, not early or late.",
+            "Weight loads onto the back side then drives into the front side (wrist/slap), or a short, quick transfer onto the front foot (snap). Timing is smooth, not early or late.",
         ),
         Category(
             "puck_position", "Puck position & hands",
@@ -83,7 +83,7 @@ object Rubric {
             "WRIST SHOT: lower hand slides down the shaft, blade drawn back behind the rear leg, weight moves rear to front, " +
                 "puck rolls heel to toe along the curve, wrists snap, follow-through direction sets height and aim. Power comes mainly from legs and trunk, not arms."
         ShotType.SNAP ->
-            "SNAP SHOT: fastest release. Weight goes onto the leg nearest the blade, hands out in front, top hand pulls back and " +
+            "SNAP SHOT: fastest release. Short, quick weight transfer onto the front foot, hands out in front, top hand pulls back and " +
                 "bottom hand pushes, puck close to the body, minimal wind-up. Power comes from sudden blade-puck contact with partial stick loading."
         ShotType.SLAP ->
             "SLAP SHOT: backswing, blade strikes the surface just behind the puck so the shaft flexes, weight shifts back to front, hips and " +
@@ -104,7 +104,7 @@ object Rubric {
         val cats = categories.joinToString("\n") { "- ${it.key} (${it.label}): ${it.criteria}" }
         val measured = poseContext?.let {
             "\nMEASURED BODY ANGLES (on-device pose estimate from one camera; approximate, especially rotation):\n$it\n" +
-                "Use these numbers to support your scores for stance_balance, weight_transfer and rotation and cite them in notes " +
+                "Use these numbers to support your scores for stance_balance, weight_transfer, rotation, release (timing only) and follow_through (hand height only) and cite them in notes " +
                 "where relevant. If they clearly conflict with what the video shows, trust the video.\n"
         } ?: ""
         return """

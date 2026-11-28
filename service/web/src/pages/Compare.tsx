@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, type Reference, type ShootingSession, type TechniqueSession } from "../api";
 import { NetChart } from "../components/NetChart";
 import { TopBar } from "../components/TopBar";
-import { deltaClass, fmtDate, shotLabel, signed } from "../lib";
+import { deltaClass, fmtDate, metricDisplay, shotLabel, signed } from "../lib";
 
 /** Two sessions side by side, older first, with the change between them. */
 export function Compare({ kind, a, b }: { kind: "shooting" | "technique"; a: number; b: number }) {
@@ -116,10 +116,10 @@ function CompareTechnique({ a, b }: { a: number; b: number }) {
           {ref.metrics.map((m) => {
             const v1 = x.result?.pose?.metrics[m.key];
             const v2 = y.result?.pose?.metrics[m.key];
-            const pctMetric = m.key === "weight_shift";
+            const d = metricDisplay(m.key);
             return (
-              <Row label={m.label} before={v1 == null ? v1 : pctMetric ? v1 * 100 : v1} after={v2 == null ? v2 : pctMetric ? v2 * 100 : v2}
-                digits={m.key === "stance_width" ? 1 : 0} suffix={pctMetric ? "%" : m.key === "stance_width" ? "×" : "°"} neutral />
+              <Row label={m.label} before={v1 == null ? v1 : v1 * d.scale} after={v2 == null ? v2 : v2 * d.scale}
+                digits={d.digits} suffix={d.suffix} neutral />
             );
           })}
         </div>

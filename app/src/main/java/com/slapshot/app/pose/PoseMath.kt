@@ -115,6 +115,13 @@ object PoseMath {
         return abs(d)
     }
 
+    /** Bottom hand above (+) or below (−) the shoulder centre, in torso lengths. World y points down. */
+    fun followThroughHeight(w: List<P3>, s: Sides): Double {
+        val sh = mid(w[Lm.L_SHOULDER], w[Lm.R_SHOULDER])
+        val torso = dist(sh, mid(w[Lm.L_HIP], w[Lm.R_HIP]))
+        return if (torso == 0f) Double.NaN else ((sh.y - w[s.bottomWrist].y) / torso).toDouble()
+    }
+
     fun median(values: List<Double>): Double? {
         val v = values.filter { it.isFinite() }.sorted()
         if (v.isEmpty()) return null
@@ -139,11 +146,28 @@ object PoseTargets {
         PoseMetric("stance_width", "Stance width", "× shoulders", "Distance between the ankles compared with shoulder width."),
         PoseMetric("weight_shift", "Weight transfer", "of stance", "How far the hips travel from back foot toward front foot through the shot."),
         PoseMetric("shoulder_turn", "Shoulder turn (approx.)", "°", "How far the shoulders rotate from load to finish. Uses estimated depth, so treat it as rough."),
+        PoseMetric("release_time", "Release time", "s", "Time from the deepest load on the back leg to the puck leaving the stick. Quicker gives the goalie less time to set."),
+        PoseMetric("finish_balance", "Finish balance (sway)", "× torso", "How far the hips keep drifting after the finish. A held, balanced finish barely moves."),
+        PoseMetric("follow_through_height", "Follow-through height", "× torso", "Bottom hand at the finish, above (+) or below (−) the shoulders. Sets the height of the shot."),
     )
+
+    /** Metrics where less is always better: the range's low end is the ideal and only HIGH counts as a miss. */
+    val oneSided = setOf("release_time", "finish_balance")
 
     fun metric(key: String) = metrics.firstOrNull { it.key == key }
 
     fun range(key: String, type: ShotType): ClosedFloatingPointRange<Double>? = when (key) {
+        "release_time" -> 0.0..when (type) {
+            ShotType.WRIST -> 0.6
+            ShotType.SNAP -> 0.35
+            ShotType.SLAP -> 0.8
+        }
+        "finish_balance" -> 0.0..0.3
+        "follow_through_height" -> -1.0..when (type) {
+            ShotType.WRIST -> 0.6
+            ShotType.SNAP -> 0.4
+            ShotType.SLAP -> 0.8
+        }
         "back_knee_load" -> if (type == ShotType.SNAP) 25.0..60.0 else 35.0..70.0
         "front_knee_release" -> if (type == ShotType.SNAP) 35.0..70.0 else 40.0..75.0
         "trunk_lean" -> if (type == ShotType.SLAP) 25.0..50.0 else 20.0..45.0
@@ -160,8 +184,8 @@ object PoseTargets {
     fun status(key: String, type: ShotType, value: Double): RangeStatus? {
         val r = range(key, type) ?: return null
         return when {
-            value < r.start -> RangeStatus.LOW
             value > r.endInclusive -> RangeStatus.HIGH
+            value < r.start && key !in oneSided -> RangeStatus.LOW
             else -> RangeStatus.IN_RANGE
         }
     }
@@ -169,12 +193,15 @@ object PoseTargets {
     fun format(key: String, value: Double): String = when (key) {
         "stance_width" -> "%.1f×".format(value)
         "weight_shift" -> "${(value * 100).roundToInt()}%"
+        "release_time" -> "%.2f s".format(value)
+        "finish_balance" -> "%.2f×".format(value)
+        "follow_through_height" -> "%+.1f×".format(value)
         else -> "${value.roundToInt()}°"
     }
 
     fun formatRange(key: String, type: ShotType): String {
         val r = range(key, type) ?: return ""
-        return "${format(key, r.start)}–${format(key, r.endInclusive)}"
+        return if (key in oneSided) "≤${format(key, r.endInclusive)}" else "${format(key, r.start)}–${format(key, r.endInclusive)}"
     }
 }
 
@@ -196,6 +223,9 @@ object PoseAnalyzer {
     private const val MIN_PEAK_GAP_MS = 1_500L
     private const val LOAD_WINDOW_MS = 1_000L
     private const val FINISH_WINDOW_MS = 600L
+
+    /** How long after the finish the hips are watched for drift. */
+    private const val HOLD_WINDOW_MS = 400L
 
     /** Torso lengths per second below which hand movement is not treated as a shot. */
     private const val MIN_RELEASE_SPEED = 3.0
@@ -253,13 +283,27 @@ object PoseAnalyzer {
         val s = Sides.of(shoots)
         val withPlayer = frames.count { usable(it, s) }
         val speeds = handSpeeds(frames, s, aspect)
-        val shots = findReleases(frames, speeds).mapNotNull { shotAt(frames, it, s) }
+        val shots = findReleases(frames, speeds).mapNotNull { shotAt(frames, it, s, aspect) }
         val keys = shots.flatMap { it.metrics.keys }.toSet()
         val medians = keys.mapNotNull { k -> PoseMath.median(shots.mapNotNull { it.metrics[k] })?.let { k to it } }.toMap()
         return PoseSummary(frames.size, withPlayer, shots, medians)
     }
 
-    private fun shotAt(frames: List<PoseFrame>, release: Int, s: Sides): ShotPose? {
+    /**
+     * Furthest the hip centre drifts in the image during the [HOLD_WINDOW_MS] after the finish, in torso lengths.
+     * World landmarks are centred on the hips, so this has to use image positions. NaN when too few frames follow.
+     */
+    fun finishSway(frames: List<PoseFrame>, finish: Int, s: Sides, aspect: Float): Double {
+        fun px(p: P3) = P3(p.x * aspect, p.y)
+        val f0 = frames[finish]
+        val start = px(PoseMath.mid(f0.image[Lm.L_HIP], f0.image[Lm.R_HIP]))
+        val torso = PoseMath.dist(px(PoseMath.mid(f0.image[Lm.L_SHOULDER], f0.image[Lm.R_SHOULDER])), start)
+        val later = frames.filter { it.tMs > f0.tMs && it.tMs <= f0.tMs + HOLD_WINDOW_MS && usable(it, s) }
+        if (torso <= 0f || later.size < 2) return Double.NaN
+        return later.maxOf { PoseMath.dist(px(PoseMath.mid(it.image[Lm.L_HIP], it.image[Lm.R_HIP])), start).toDouble() } / torso
+    }
+
+    private fun shotAt(frames: List<PoseFrame>, release: Int, s: Sides, aspect: Float): ShotPose? {
         val r = frames[release]
         if (!usable(r, s)) return null
         fun window(from: Long, to: Long) = frames.indices.filter { frames[it].tMs in from..to && usable(frames[it], s) }
@@ -280,6 +324,10 @@ object PoseAnalyzer {
             "stance_width" to PoseMath.stanceRatio(rw),
             "weight_shift" to wp(finish) - wp(load),
             "shoulder_turn" to PoseMath.yawDelta(PoseMath.shoulderYaw(fw), PoseMath.shoulderYaw(lw)),
+            // No load frame before the release leaves nothing to time.
+            "release_time" to if (load != release) (r.tMs - frames[load].tMs) / 1000.0 else Double.NaN,
+            "finish_balance" to finishSway(frames, finish, s, aspect),
+            "follow_through_height" to PoseMath.followThroughHeight(fw, s),
         ).filterValues { it.isFinite() }
         return ShotPose(r.tMs, frames[load].tMs, frames[finish].tMs, m)
     }
@@ -305,7 +353,11 @@ object PoseAnalyzer {
         val lines = PoseTargets.metrics.mapNotNull { m ->
             val v = summary.metrics[m.key] ?: return@mapNotNull null
             "- ${m.label}: ${PoseTargets.format(m.key, v)} (typical ${PoseTargets.formatRange(m.key, type)}). ${m.explain}"
-        }
+        } + listOfNotNull(
+            LocalScorer.consistency(summary, type)?.let {
+                "- Shot-to-shot consistency: ${"%.1f".format(it)}/10 (how alike the body measurements are from rep to rep; elite shooters repeat closely)."
+            },
+        )
         return "On-device pose tracking found ${summary.shots.size} shot(s). Median measurements across those shots:\n" +
             lines.joinToString("\n")
     }

@@ -16,7 +16,7 @@ import httpx
 
 from .pose import SLAP, SNAP, WRIST, ShotAnalysis
 
-RUBRIC_VERSION = 4
+RUBRIC_VERSION = 5
 DEFAULT_MODEL = "gemini-3.8-flash"
 BASE = "https://generativelanguage.googleapis.com"
 
@@ -68,7 +68,7 @@ CATEGORIES = [
     ("stance_balance", "Stance & balance",
      "Athletic base a little wider than the shoulders, knees bent, head up, weight centered and stable through release."),
     ("weight_transfer", "Weight transfer",
-     "Weight loads onto the back side then drives into the front side (wrist/slap), or onto the leg nearest the blade (snap). Timing is smooth, not early or late."),
+     "Weight loads onto the back side then drives into the front side (wrist/slap), or a short, quick transfer onto the front foot (snap). Timing is smooth, not early or late."),
     ("puck_position", "Puck position & hands",
      "Puck placed well relative to the feet, hands spaced about a forearm apart, puck cupped and controlled before release."),
     ("stick_loading", "Stick loading & flex",
@@ -105,7 +105,7 @@ def overall(shot_type: str, categories: list[dict]) -> float:
 _GUIDANCE = {
     WRIST: "WRIST SHOT: lower hand slides down the shaft, blade drawn back behind the rear leg, weight moves rear to front, "
            "puck rolls heel to toe along the curve, wrists snap, follow-through direction sets height and aim. Power comes mainly from legs and trunk, not arms.",
-    SNAP: "SNAP SHOT: fastest release. Weight goes onto the leg nearest the blade, hands out in front, top hand pulls back and "
+    SNAP: "SNAP SHOT: fastest release. Short, quick weight transfer onto the front foot, hands out in front, top hand pulls back and "
           "bottom hand pushes, puck close to the body, minimal wind-up. Power comes from sudden blade-puck contact with partial stick loading.",
     SLAP: "SLAP SHOT: backswing, blade strikes the surface just behind the puck so the shaft flexes, weight shifts back to front, hips and "
           "torso rotate, puck is met near the front foot, full follow-through.",
@@ -137,7 +137,7 @@ def prompt(player: Player, shot_type: str, pose_context: str | None = None, clip
     if pose_context:
         measured = (
             f"\nMEASURED BODY ANGLES (on-device pose estimate from one camera; approximate, especially rotation):\n{pose_context}\n"
-            "Use these numbers to support your scores for stance_balance, weight_transfer and rotation and cite them in notes "
+            "Use these numbers to support your scores for stance_balance, weight_transfer, rotation, release (timing only) and follow_through (hand height only) and cite them in notes "
             "where relevant. If they clearly conflict with what the video shows, trust the video.\n"
         )
     flex = f", stick flex {player.stickFlex}" if player.stickFlex is not None else ""
