@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, type PlayerIn, type Units } from "../api";
 import { TopBar } from "../components/TopBar";
 import { cmToFtIn, ftInToCm, go, kgToLb, lbToKg, POSITIONS, setActivePlayerId } from "../lib";
+import { choosePlayer, reloadPlayers } from "../player";
 
 // 5 ft and 100 lb, a typical 12-year-old.
 const BLANK: PlayerIn = {
@@ -50,6 +51,8 @@ export function PlayerForm({ id }: { id?: number }) {
       const out = { ...p, heightCm, weightKg };
       const saved = id ? await api.updatePlayer(id, out) : await api.createPlayer(out);
       setActivePlayerId(saved.id);
+      await reloadPlayers();
+      choosePlayer(saved.id);
       go("/");
     } catch (err) {
       setError((err as Error).message);
@@ -61,6 +64,7 @@ export function PlayerForm({ id }: { id?: number }) {
     if (!id || !confirm(`Delete ${p.name} and all of their sessions? This can't be undone.`)) return;
     await api.deletePlayer(id);
     setActivePlayerId(null);
+    await reloadPlayers();
     go("/");
   };
 

@@ -7,6 +7,8 @@ export function useRoute(): string[] {
   const [parts, setParts] = useState(read);
   useEffect(() => {
     const on = () => {
+      // Lets back buttons use the browser history once the player has moved around inside the app.
+      sessionStorage.setItem("slapshot.nav", "1");
       setParts(read());
       window.scrollTo(0, 0);
     };
@@ -18,6 +20,11 @@ export function useRoute(): string[] {
 
 export const go = (path: string) => {
   location.hash = path.startsWith("#") ? path : `#${path}`;
+};
+
+/** Moves on without leaving the current page in the history, e.g. from an upload to its result. */
+export const replaceRoute = (path: string) => {
+  location.replace(path.startsWith("#") ? path : `#${path}`);
 };
 
 const ACTIVE_PLAYER = "slapshot.player";

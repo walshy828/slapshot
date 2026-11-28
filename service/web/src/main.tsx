@@ -13,6 +13,10 @@ import { TechniqueView } from "./pages/TechniqueView";
 import { ProgressPage } from "./pages/ProgressPage";
 import { Compare } from "./pages/Compare";
 import { Guide } from "./pages/Guide";
+import { History } from "./pages/History";
+import { Welcome } from "./pages/Welcome";
+import { Nav, Sheets } from "./components/Shell";
+import { reloadPlayers, usePlayers } from "./player";
 import "./styles.css";
 
 function App() {
@@ -32,12 +36,21 @@ function App() {
   if (!me) return <div class="shell"><div class="spinner" /></div>;
   if (!me.signedIn) return <Login onSignedIn={load} />;
 
+  return <Signed me={me} route={route} onSignedOut={load} />;
+}
+
+function Signed({ me, route, onSignedOut }: { me: Me; route: string[]; onSignedOut: () => void }) {
+  const { players, active, error } = usePlayers();
   const [page, id] = route;
   const num = id ? Number(id) : undefined;
+  if (error && !players) return <div class="shell"><div class="card"><p class="error">{error}</p><button class="btn" onClick={reloadPlayers}>Try again</button></div></div>;
+  if (!players) return <div class="shell"><div class="spinner" /></div>;
   let view;
   if (page === "players" && id === "new") view = <PlayerForm />;
+  else if (players.length === 0 && page !== "settings") view = <Welcome />;
+  else if (page === "history") view = <History />;
   else if (page === "players" && num) view = <PlayerForm id={num} />;
-  else if (page === "settings") view = <SettingsPage me={me} onSignedOut={load} />;
+  else if (page === "settings") view = <SettingsPage me={me} onSignedOut={onSignedOut} />;
   else if (page === "shoot") view = <NewSession />;
   else if (page === "session" && num) view = <SessionView id={num} />;
   else if (page === "technique" && id === "new") view = <NewTechnique me={me} initial={route[2]} />;
@@ -47,7 +60,15 @@ function App() {
   else if (page === "compare" && (id === "shooting" || id === "technique") && route[2] && route[3])
     view = <Compare kind={id} a={Number(route[2])} b={Number(route[3])} />;
   else view = <Home />;
-  return <div class="shell">{view}</div>;
+  const hasNav = players.length > 0;
+  return (
+    <div class={`app ${hasNav ? "with-nav" : ""}`}>
+      {/* Keyed by player so every page reloads when the player is switched. */}
+      <main class="shell" key={active?.id ?? 0}>{view}</main>
+      {hasNav && <Nav page={page ?? ""} />}
+      <Sheets />
+    </div>
+  );
 }
 
 render(<App />, document.getElementById("app")!);
