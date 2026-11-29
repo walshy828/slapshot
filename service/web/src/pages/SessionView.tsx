@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, mediaUrl, type ShootingSession } from "../api";
 import { NetChart } from "../components/NetChart";
 import { TopBar } from "../components/TopBar";
-import { callClass, CALL_LABEL, describe, fmtDate, go, mph } from "../lib";
+import { callClass, CALL_LABEL, describe, fmtDate, go, mph, shotLabel } from "../lib";
 
 export function SessionView({ id }: { id: number }) {
   const [s, setS] = useState<ShootingSession | null>(null);
@@ -69,6 +69,8 @@ export function SessionView({ id }: { id: number }) {
   const notes = s.result?.audio.notes ?? [];
   const fps = s.result?.vision?.video.fps;
   const placed = shots.some((x) => x.netXIn != null);
+  const acc = s.accuracy ?? null;
+  const bs = acc?.biasSpread ?? null;
 
   return (
     <>
@@ -101,10 +103,34 @@ export function SessionView({ id }: { id: number }) {
         </div>
       )}
 
+      {acc && (
+        <div class="card">
+          <h3>Target: {acc.label}{s.setup.shotType ? ` · ${shotLabel(s.setup.shotType)}` : ""}</h3>
+          {acc.judged === 0 ? (
+            <p class="empty">No shots could be placed against the target.</p>
+          ) : (
+            <>
+              <div class="tiles">
+                <div class="tile goal"><div class="v">{acc.hitPct}%</div><div class="k">On target · {acc.hits} of {acc.judged}</div></div>
+                <div class="tile"><div class="v">{Math.round(acc.weightedScore ?? 0)}</div><div class="k">Accuracy score</div></div>
+                {bs && <div class="tile"><div class="v">{Math.round(bs.biasIn)}″</div><div class="k">Aim off by</div></div>}
+                {bs && <div class="tile"><div class="v">{Math.round(bs.spreadIn)}″</div><div class="k">Scatter</div></div>}
+              </div>
+              {acc.tips.map((t) => <div class="notice">{t}</div>)}
+              <p class="hint">
+                In the target scores 1, in the net 0.4, off the iron 0.2, a miss 0; the average is scaled by how hard the target
+                is (×{acc.difficulty}).
+                {bs ? " Aim off is how far the average shot lands from the target's centre; scatter is how spread out the shots are around their own average." : " Aim and scatter need at least 3 placed shots."}
+              </p>
+            </>
+          )}
+        </div>
+      )}
+
       {placed && (
         <div class="card">
           <h3>Where the shots went</h3>
-          <NetChart shots={shots} widthIn={s.setup.net.width_in} heightIn={s.setup.net.height_in} />
+          <NetChart shots={shots} widthIn={s.setup.net.width_in} heightIn={s.setup.net.height_in} target={acc?.box} />
           <p class="hint">Seen from the shooter's side. Numbers count the goals in each third of the net.</p>
         </div>
       )}

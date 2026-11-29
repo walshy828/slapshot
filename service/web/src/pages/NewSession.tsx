@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, type Player, type Settings } from "../api";
+import { api, type Player, type Settings, type ShotType, type Target } from "../api";
 import { CornerEditor } from "../components/CornerEditor";
 import { TopBar } from "../components/TopBar";
 import { grabStill, type Still } from "../frame";
-import { activePlayerId, fmtBytes, go } from "../lib";
+import { activePlayerId, fmtBytes, go, SHOT_TYPES, TARGETS } from "../lib";
 
 /** Where the corners start when the net isn't found: a box in the middle, as in the app. */
 const DEFAULT_CORNERS = [0.3, 0.3, 0.7, 0.3, 0.7, 0.62, 0.3, 0.62];
+
+/** The last set's shot type and target, so a player repeating a drill doesn't pick them again. */
+const AIM_KEY = "slapshot.aim";
+function lastAim(): { shotType: ShotType | null; target: Target | null } {
+  try {
+    return { shotType: null, target: null, ...JSON.parse(localStorage.getItem(AIM_KEY) ?? "{}") };
+  } catch {
+    return { shotType: null, target: null };
+  }
+}
 
 type Step =
   | { kind: "pick" }
@@ -22,6 +32,7 @@ export function NewSession() {
   const [step, setStep] = useState<Step>({ kind: "pick" });
   const [corners, setCorners] = useState<number[]>(DEFAULT_CORNERS);
   const [error, setError] = useState<string | null>(null);
+  const [aim, setAim] = useState(lastAim);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -59,7 +70,8 @@ export function NewSession() {
     setError(null);
     setStep({ kind: "uploading", fraction: 0 });
     try {
-      const s = await api.uploadShooting(file, player.id, withCorners ? corners : null, (fraction) => setStep({ kind: "uploading", fraction }));
+      localStorage.setItem(AIM_KEY, JSON.stringify(aim));
+      const s = await api.uploadShooting(file, player.id, withCorners ? corners : null, aim, (fraction) => setStep({ kind: "uploading", fraction }));
       go(`/session/${s.id}`);
     } catch (e) {
       setError((e as Error).message);
@@ -86,6 +98,27 @@ export function NewSession() {
               <li>Light the room well. A black puck can't be seen against a black tarp: hang something light behind the net, or use a green or orange puck.</li>
               <li>No music or TV. Stickhandling between shots is fine; leave a couple of seconds between shots.</li>
             </ul>
+          </div>
+          <div class="card">
+            <h3>What's this set for?</h3>
+            <p class="hint" style={{ marginTop: 0, marginBottom: 10 }}>Shot type</p>
+            <div class="chips">
+              <button class={`chip ${aim.shotType == null ? "on" : ""}`} onClick={() => setAim({ ...aim, shotType: null })}>Mixed</button>
+              {SHOT_TYPES.map((t) => (
+                <button class={`chip ${aim.shotType === t.key ? "on" : ""}`} onClick={() => setAim({ ...aim, shotType: t.key })}>{t.label}</button>
+              ))}
+            </div>
+            <p class="hint" style={{ marginBottom: 10 }}>Target, from where you stand</p>
+            <div class="chips">
+              <button class={`chip ${aim.target == null ? "on" : ""}`} onClick={() => setAim({ ...aim, target: null })}>No target</button>
+              {TARGETS.map((t) => (
+                <button class={`chip ${aim.target === t.key ? "on" : ""}`} onClick={() => setAim({ ...aim, target: t.key })}>{t.label}</button>
+              ))}
+            </div>
+            <p class="hint">
+              Pick a target and every shot is scored on whether it went there, with corners counting for more. Aim at the same spot
+              for the whole clip.
+            </p>
           </div>
           <div class="card">
             <h3>Upload the clip</h3>

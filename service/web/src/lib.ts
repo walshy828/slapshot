@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import type { Call, Shot, ShotType, Surface, Trend, Units } from "./api";
+import type { Call, Shot, ShotType, Surface, Target, Trend, Units } from "./api";
 
 /** Hash routes (#/session/4) so the server only ever serves index.html. */
 export function useRoute(): string[] {
@@ -99,6 +99,18 @@ export const SHOT_TYPES: { key: ShotType; label: string }[] = [
   { key: "SNAP", label: "Snap" },
   { key: "SLAP", label: "Slap" },
 ];
+
+/** Targets a shooting set can aim at, named from the shooter's view. Harder targets count for more. */
+export const TARGETS: { key: Target; label: string }[] = [
+  { key: "ANY", label: "Anywhere" },
+  { key: "TOP_LEFT", label: "Top left" },
+  { key: "TOP_RIGHT", label: "Top right" },
+  { key: "BOTTOM_LEFT", label: "Bottom left" },
+  { key: "BOTTOM_RIGHT", label: "Bottom right" },
+  { key: "FIVE_HOLE", label: "Five hole" },
+];
+export const targetLabel = (t: Target | null | undefined) => TARGETS.find((x) => x.key === t)?.label ?? "No target";
+
 export const shotLabel = (t: ShotType) => SHOT_TYPES.find((x) => x.key === t)?.label ?? t;
 
 export const TREND_LABEL: Record<Trend, string> = {

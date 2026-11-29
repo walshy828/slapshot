@@ -125,7 +125,7 @@ def test_shooting_session_is_analysed_and_kept(web, tmp_path):
     web.put("/api/settings", json={**s, "netWidthIn": 54, "netHeightIn": 44, "postIn": 1.5, "distanceFt": 15})
     player = web.post("/api/players", json=PLAYER).json()
     with open(clip, "rb") as f:
-        r = web.post("/api/shooting", data={"playerId": str(player["id"]), "fovLongDeg": "66"},
+        r = web.post("/api/shooting", data={"playerId": str(player["id"]), "fovLongDeg": "66", "shotType": "wrist", "target": "ANY"},
                      files={"video": ("IMG_0001.MOV", f, "video/quicktime")})
     assert r.status_code == 202, r.text
     sid = r.json()["id"]
@@ -136,6 +136,11 @@ def test_shooting_session_is_analysed_and_kept(web, tmp_path):
     assert (got["shots"], got["goals"], got["posts"], got["misses"]) == (5, 3, 1, 1)
     assert got["setup"]["net"] == {"width_in": 54.0, "height_in": 44.0, "post_in": 1.5}
     assert "annotated_png_b64" not in got["result"]
+    assert (got["setup"]["shotType"], got["setup"]["target"]) == ("WRIST", "ANY")
+    acc = got["accuracy"]
+    assert acc["target"] == "ANY" and acc["judged"] == 5 and acc["hits"] == 3  # every goal is a hit when anywhere counts
+    progress = web.get(f"/api/players/{player['id']}/progress").json()["shooting"]
+    assert progress["sessions"][0]["hitPct"] == 60 and progress["targetAccuracy"]["judged"] == 5
     img = web.get(f"/api/media/{got['image']}")
     assert img.status_code == 200 and img.content[:4] == b"\x89PNG"
 
@@ -174,6 +179,9 @@ def test_unknown_player_or_bad_corners_are_refused(web):
     p = web.post("/api/players", json=PLAYER).json()
     r = web.post("/api/shooting", data={"playerId": str(p["id"]), "corners": "1,2"}, files={"video": ("c.mp4", b"\0")})
     assert r.status_code == 422
+    for bad in ({"target": "GLOVE"}, {"shotType": "BACKHAND"}):
+        r = web.post("/api/shooting", data={"playerId": str(p["id"]), **bad}, files={"video": ("c.mp4", b"\0")})
+        assert r.status_code == 422, bad
 
 
 # --- technique checks and progress --------------------------------------------------------------------------

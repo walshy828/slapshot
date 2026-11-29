@@ -69,7 +69,11 @@ export interface ShootingSession {
     surface: Surface;
     net: { width_in: number; height_in: number; post_in: number };
     fileName?: string;
+    shotType?: ShotType | null;
+    target?: Target | null;
   };
+  /** Accuracy against the picked target; null when none was picked, absent while processing or in lists. */
+  accuracy?: SessionAccuracy | null;
   shots: number | null;
   goals: number | null;
   posts: number | null;
@@ -85,6 +89,33 @@ export interface ShootingSession {
 }
 
 export type ShotType = "WRIST" | "SNAP" | "SLAP";
+export type Target = "ANY" | "TOP_LEFT" | "TOP_RIGHT" | "BOTTOM_LEFT" | "BOTTOM_RIGHT" | "FIVE_HOLE";
+
+/** Average offset from the aim point (an aim fix) and scatter around that average (a motion fix), in inches. */
+export interface BiasSpread {
+  placed: number;
+  biasRightIn: number;
+  biasUpIn: number;
+  biasIn: number;
+  spreadIn: number;
+  avgErrorIn: number;
+}
+
+export interface SessionAccuracy {
+  target: Target;
+  label: string;
+  difficulty: number;
+  judged: number;
+  hits: number;
+  hitPct: number | null;
+  score: number | null;
+  /** score × target difficulty, capped at 100. */
+  weightedScore: number | null;
+  /** Target zone in net inches: left, top (down from the crossbar), right, bottom. */
+  box: [number, number, number, number];
+  biasSpread: BiasSpread | null;
+  tips: string[];
+}
 export type Trend = "IMPROVING" | "FLAT" | "DECLINING" | "NOT_ENOUGH_DATA";
 
 export interface CategoryResult { key: string; score: number; note: string }
@@ -154,6 +185,10 @@ export interface ShootingPoint {
   avgMph: number | null;
   maxMph: number | null;
   scoredPct: number | null;
+  target: Target | null;
+  shotType: ShotType | null;
+  targetScore: number | null;
+  hitPct: number | null;
 }
 
 export interface Progress {
@@ -161,6 +196,8 @@ export interface Progress {
     sessions: ShootingPoint[];
     accuracyTrend: Trend;
     speedTrend: Trend;
+    targetTrend: Trend;
+    targetAccuracy: { judged: number; hits: number; hitPct: number | null; biasSpread: BiasSpread | null; tips: string[] };
     summary: { tracked: number; goals: number; scoringPct: number | null; avgMph: number | null; tips: string[]; minShots: number };
     recentShots: Shot[];
     net: { width_in: number; height_in: number };
@@ -258,10 +295,15 @@ export const api = {
   },
 
   /** Uploads a behind-the-shooter clip with progress, returning the new session. */
-  uploadShooting(file: File, playerId: number, corners: number[] | null, onProgress: (fraction: number) => void) {
+  uploadShooting(
+    file: File, playerId: number, corners: number[] | null, aim: { shotType: ShotType | null; target: Target | null },
+    onProgress: (fraction: number) => void,
+  ) {
     const form = new FormData();
     form.append("video", file, file.name || "clip.mov");
     form.append("playerId", String(playerId));
+    if (aim.shotType) form.append("shotType", aim.shotType);
+    if (aim.target) form.append("target", aim.target);
     if (corners) form.append("corners", corners.map((v) => v.toFixed(4)).join(","));
     return upload<ShootingSession>("/api/shooting", form, onProgress);
   },

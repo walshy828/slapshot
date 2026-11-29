@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import auth, coach, db, geometry, insights, jobs, pipeline, pose, posetrack
+from . import accuracy, auth, coach, db, geometry, insights, jobs, pipeline, pose, posetrack
 
 router = APIRouter(prefix="/api")
 signed_in = [Depends(auth.require)]
@@ -157,17 +157,27 @@ def start_shooting(
     corners: str | None = Form(None),
     fovLongDeg: float | None = Form(None),
     captureFps: float | None = Form(None),
+    shotType: str | None = Form(None),
+    target: str | None = Form(None),
 ) -> dict:
-    """Uploads a behind-the-shooter clip for the player and starts analysing it with the saved setup."""
+    """
+    Uploads a behind-the-shooter clip for the player and starts analysing it with the saved setup. shotType and target
+    (see accuracy.TARGETS) say what the set was for, so shots can be scored against where the player was aiming.
+    """
     _player(playerId)
     if corners is not None and pipeline.parse_corners(corners) is None:
         raise HTTPException(422, "corners must be 8 comma-separated numbers between 0 and 1.")
+    try:
+        shot_type, aim = accuracy.parse_shot_type(shotType), accuracy.parse_target(target)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
     s = db.get_settings()
     net = geometry.Net.parse(s["netWidthIn"], s["netHeightIn"], s["postIn"])
     setup = {
         "distanceFt": s["distanceFt"], "cameraBehindFt": s["cameraBehindFt"], "surface": s["surface"],
         "net": net.to_json(), "corners": corners, "fovLongDeg": fovLongDeg, "captureFps": captureFps,
         "fileName": os.path.basename(video.filename or "clip"),
+        "shotType": shot_type, "target": aim,
     }
     session = db.create_shooting(playerId, setup)
     opts = {
@@ -188,7 +198,14 @@ def start_shooting(
 @router.get("/players/{player_id}/shooting", dependencies=signed_in)
 def list_shooting(player_id: int) -> list[dict]:
     _player(player_id)
-    return [_settle(s) for s in db.list_shooting(player_id)]
+    return [_with_accuracy(_settle(s)) for s in db.list_shooting(player_id)]
+
+
+def _with_accuracy(s: dict) -> dict:
+    """Adds target accuracy to a finished session that had a target. Worked out on read, so it follows the latest rules."""
+    if s.get("status") == "done" and s.get("result"):
+        s["accuracy"] = accuracy.session_accuracy(s["result"].get("shots") or [], s.get("setup") or {})
+    return s
 
 
 def _settle(s: dict, kind: str = "shooting") -> dict:
@@ -216,7 +233,7 @@ def get_shooting(session_id: int) -> dict:
     s = db.get_shooting(session_id)
     if s is None:
         raise HTTPException(404, "No such session.")
-    return _settle(s)
+    return _with_accuracy(_settle(s))
 
 
 @router.delete("/shooting/{session_id}", dependencies=signed_in, status_code=204)
@@ -314,10 +331,14 @@ def progress(player_id: int) -> dict:
             "id": s["id"], "createdAt": s["createdAt"], "shots": s["shots"], "goals": s["goals"], "posts": s["posts"],
             "misses": s["misses"], "avgMph": s["avgMph"], "maxMph": s["maxMph"],
             "scoredPct": round(s["goals"] * 100 / s["shots"], 1) if s["goals"] is not None and s["shots"] else None,
+            "target": (s.get("setup") or {}).get("target"), "shotType": (s.get("setup") or {}).get("shotType"),
+            "targetScore": (acc := accuracy.session_accuracy(shots, s.get("setup") or {})) and acc["weightedScore"],
+            "hitPct": acc and acc["hitPct"],
         })
     net = (done[-1]["setup"].get("net") if done else None) or {"width_in": 72.0, "height_in": 48.0}
-    accuracy = [p["scoredPct"] for p in points if p["scoredPct"] is not None]
+    scored = [p["scoredPct"] for p in points if p["scoredPct"] is not None]
     speed = [p["avgMph"] for p in points if p["avgMph"] is not None]
+    targeted = [p["targetScore"] for p in points if p["targetScore"] is not None]
     technique = [t for t in reversed(db.list_technique(player_id)) if t["status"] == "done" and t["overall"] is not None]
     by_type = {}
     for t in pose.SHOT_TYPES:
@@ -326,8 +347,11 @@ def progress(player_id: int) -> dict:
     return {
         "shooting": {
             "sessions": points,
-            "accuracyTrend": insights.trend(accuracy, threshold=5.0),
+            "accuracyTrend": insights.trend(scored, threshold=5.0),
             "speedTrend": insights.trend(speed, threshold=1.5),
+            "targetTrend": insights.trend(targeted, threshold=5.0),
+            # Accuracy against the picked target, pooled over the last 10 targeted sessions.
+            "targetAccuracy": accuracy.overall([s for s in done if (s.get("setup") or {}).get("target")][-10:]),
             "summary": insights.shooting_summary(all_shots, net["width_in"], net["height_in"]),
             # The latest 150 shots, drawn on the net of the latest session; most players shoot at one net.
             "recentShots": all_shots[-150:],

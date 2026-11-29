@@ -7,7 +7,13 @@ const COLOR = { goal: "#2fbf71", iron: "#f5a524", miss: "#e5484d", unknown: "#8a
  * The net face from the shooter's side, with every placed shot on it and the goals counted in each third. Same
  * layout as the Android app's chart: room for misses either side and above, scaled to this net.
  */
-export function NetChart({ shots, widthIn, heightIn }: { shots: Shot[]; widthIn: number; heightIn: number }) {
+export function NetChart({ shots, widthIn, heightIn, target }: {
+  shots: Shot[];
+  widthIn: number;
+  heightIn: number;
+  /** Target zone to outline: left, top (down from the crossbar), right, bottom, in inches. */
+  target?: [number, number, number, number] | null;
+}) {
   const w = widthIn;
   const h = heightIn;
   const minX = (-w * 5) / 12;
@@ -43,6 +49,10 @@ export function NetChart({ shots, widthIn, heightIn }: { shots: Shot[]; widthIn:
           <text x={x((col + 0.5) * (w / 3))} y={y(h - (row + 0.5) * (h / 3))} fill="rgba(147,165,194,0.35)" font-size={h / 5}
             font-weight="800" text-anchor="middle" dominant-baseline="central">{n}</text>
         ))}
+        {target && !(target[0] <= 0 && target[1] <= 0 && target[2] >= w && target[3] >= h) && (
+          <rect x={x(target[0])} y={y(h - target[1])} width={x(target[2]) - x(target[0])} height={y(h - target[3]) - y(h - target[1])}
+            fill="rgba(47,191,113,0.12)" stroke="#2fbf71" stroke-width={0.6} stroke-dasharray="2 1.5" />
+        )}
         <path d={`M${x(0)},${y(0)} L${x(0)},${y(h)} L${x(w)},${y(h)} L${x(w)},${y(0)}`} fill="none" stroke="#ff4d5a"
           stroke-width={Math.max(1.5, w / 40)} stroke-linecap="round" stroke-linejoin="round" />
         {placed.map((s) => {
@@ -61,6 +71,7 @@ export function NetChart({ shots, widthIn, heightIn }: { shots: Shot[]; widthIn:
         <span><i style={{ background: COLOR.iron }} />Post / bar</span>
         <span><i style={{ background: COLOR.miss }} />Miss</span>
         <span><i style={{ border: "2px solid var(--muted)", background: "transparent" }} />Close call</span>
+        {target && <span><i style={{ border: "2px dashed #2fbf71", background: "transparent" }} />Target</span>}
       </div>
     </div>
   );

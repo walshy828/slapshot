@@ -49,8 +49,29 @@ function Shooting({ p }: { p: Progress }) {
   const speeds = s.sessions.filter((x) => x.avgMph != null).map((x) => x.avgMph!);
   const fastest = Math.max(0, ...s.sessions.map((x) => x.maxMph ?? 0));
   const sum = s.summary;
+  const targeted = s.sessions.filter((x) => x.targetScore != null);
+  const ta = s.targetAccuracy;
   return (
     <>
+      {targeted.length > 0 && (
+        <div class="card">
+          <h3>On target</h3>
+          <div class={`tag ${trendClass(s.targetTrend)}`}>{TREND_LABEL[s.targetTrend]}</div>
+          <LineChart values={targeted.map((x) => x.targetScore!)} max={100} color="var(--goal)" format={(v) => `${Math.round(v)}`} />
+          <p class="hint">
+            Accuracy score per session that had a target ({targeted.length}), where corners count for more · latest{" "}
+            {Math.round(targeted[targeted.length - 1].targetScore!)} · best {Math.round(Math.max(...targeted.map((x) => x.targetScore!)))}.
+          </p>
+          {ta.hitPct != null && (
+            <p class="hint">
+              Last 10 targeted sessions: {ta.hits} of {ta.judged} shots on target ({ta.hitPct}%)
+              {ta.biasSpread ? ` · aim off by ${Math.round(ta.biasSpread.biasIn)}″ · scatter ${Math.round(ta.biasSpread.spreadIn)}″` : ""}.
+            </p>
+          )}
+          {ta.tips.length > 0 && <ul class="tips">{ta.tips.map((t) => <li>{t}</li>)}</ul>}
+        </div>
+      )}
+
       <div class="card">
         <h3>Accuracy</h3>
         {pct.length > 0 ? (
