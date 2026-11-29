@@ -102,6 +102,29 @@ def media_path(name: str) -> str | None:
     return None
 
 
+#: Columns added after their table first shipped. CREATE TABLE IF NOT EXISTS leaves a table that already exists as it
+#: was, so a database made by an older version gets these added when it is opened. Add new columns here as well as
+#: in SCHEMA.
+ADDED_COLUMNS = {
+    "shooting_sessions": {"image": "TEXT"},
+    "technique_sessions": {"video": "TEXT"},
+}
+
+
+def _add_missing_columns(con: sqlite3.Connection) -> None:
+    for table, columns in ADDED_COLUMNS.items():
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns.items():
+            if name in have:
+                continue
+            try:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as e:
+                # The API and the workers open the database at the same time; another one may have just added it.
+                if "duplicate column" not in str(e):
+                    raise
+
+
 @contextmanager
 def connect():
     os.makedirs(data_dir(), exist_ok=True)
@@ -110,6 +133,7 @@ def connect():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    _add_missing_columns(con)
     try:
         yield con
         con.commit()

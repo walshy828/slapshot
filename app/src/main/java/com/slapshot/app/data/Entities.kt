@@ -116,6 +116,10 @@ data class ShootingSession(
     /** Filled only when the puck was tracked; null for sound-only sessions. */
     val goals: Int? = null,
     val misses: Int? = null,
+    /** What the set was for: a `ShotType` name, or null for mixed shots. */
+    val shotType: String? = null,
+    /** Where the player aimed: a `Target` name, or null when no target was picked. */
+    val target: String? = null,
 )
 
 /** One shot of a shooting session: where it went and how fast. The unit that progress is measured in. */

@@ -51,6 +51,8 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
         val distanceFt = prefs.shootDistanceFt
         val cameraFt = prefs.cameraBehindFt
         val net = prefs.netSize
+        val shotType = prefs.lastShotType
+        val target = prefs.lastTarget
         val vision = graph.vision()
         _state.value = AnalysisState.Running("Listening for shots…")
         job = viewModelScope.launch {
@@ -101,7 +103,10 @@ class ShootingViewModel(private val graph: AppGraph, private val videoDir: File)
                 )
                 val kept = if (prefs.keepVideos) withContext(Dispatchers.IO) { keep(video) } else null
                 val detector = SHOOTING_DETECTOR + (tracked?.let { " + ${it.version}" } ?: "")
-                val id = graph.repo.saveShooting(player, distanceFt, cameraFt, corners, result, kept, shots, tracked != null, detector)
+                val id = graph.repo.saveShooting(
+                    player, distanceFt, cameraFt, corners, result, kept, shots, tracked != null, detector,
+                    shotType = shotType, target = target,
+                )
                 withContext(Dispatchers.IO) { video.delete() }
                 pendingVideo = null
                 _state.value = AnalysisState.Done(id)

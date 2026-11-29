@@ -121,6 +121,15 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putFloat("netWidthIn", v.widthIn.toFloat()).putFloat("netHeightIn", v.heightIn.toFloat())
             .putFloat("netPostIn", v.postIn.toFloat()).apply()
 
+    /** The last shooting set's shot type (a `ShotType` name) and target (a `Target` name); null = mixed / no target. */
+    var lastShotType: String?
+        get() = sp.getString("lastShotType", null)
+        set(v) = sp.edit().putString("lastShotType", v).apply()
+
+    var lastTarget: String?
+        get() = sp.getString("lastTarget", null)
+        set(v) = sp.edit().putString("lastTarget", v).apply()
+
     var lastNetCorners: String?
         get() = sp.getString("netCorners", null)
         set(v) = sp.edit().putString("netCorners", v).apply()

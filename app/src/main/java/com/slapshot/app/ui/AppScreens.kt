@@ -66,6 +66,8 @@ import com.slapshot.app.pose.PoseSummary
 import com.slapshot.app.pose.SavedTrack
 import com.slapshot.app.shoot.VisionClient
 import com.slapshot.app.stats.ShootingInsights
+import com.slapshot.app.stats.Target
+import com.slapshot.app.stats.TargetAccuracy
 import com.slapshot.app.stats.TrendDirection
 import com.slapshot.app.stats.trendOf
 import kotlinx.coroutines.Dispatchers
@@ -377,6 +379,36 @@ private fun ShootingProgress(player: Player, repo: Repository) {
     // Charts and patterns use the net from the latest session; most players shoot at one net.
     val net = remember(chrono.lastOrNull()?.id) { repo.netSize(chrono.lastOrNull()) }
     val summary = remember(shots, net) { ShootingInsights.summarize(shots, net) }
+
+    // Sessions with a target, scored against it; pooled numbers use the last 10 of them.
+    val targeted = remember(chrono, shots) {
+        val bySession = shots.groupBy { it.sessionId }
+        chrono.mapNotNull { s ->
+            val t = Target.of(s.target) ?: return@mapNotNull null
+            Triple(t, repo.netSize(s), bySession[s.id].orEmpty())
+        }
+    }
+    val targetScores = remember(targeted) {
+        targeted.mapNotNull { (t, n, sh) -> TargetAccuracy.session(sh, t, n).weightedScore }
+    }
+    if (targetScores.isNotEmpty()) {
+        val pooled = remember(targeted) { TargetAccuracy.pooled(targeted.takeLast(10)) }
+        SectionCard("On target") {
+            TrendHeader(
+                trendOf(targetScores, threshold = 5.0),
+                "${targetScores.size} targeted sessions · latest ${targetScores.last().roundToInt()} · best ${targetScores.max().roundToInt()}",
+            )
+            LineChart(targetScores, max = 100.0)
+            Hint("Accuracy score per session that had a target, where corners count for more. The top of the chart is 100.")
+            pooled.hitPct?.let { pct ->
+                Hint(
+                    "Last 10 targeted sessions: ${pooled.hits} of ${pooled.judged} shots on target ($pct%)" +
+                        (pooled.biasSpread?.let { " · aim off by ${it.biasIn.roundToInt()}″ · scatter ${it.spreadIn.roundToInt()}″" } ?: "") + ".",
+                )
+            }
+            pooled.tips.forEach { Text("• $it") }
+        }
+    }
 
     if (tracked.isNotEmpty()) {
         val pct = tracked.map { it.goals!! * 100.0 / it.shots }

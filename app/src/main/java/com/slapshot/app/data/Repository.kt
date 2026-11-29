@@ -42,6 +42,10 @@ class Repository(private val db: AppDatabase) {
         s?.let { shootingResult(it) }?.let { NetSize(it.netWidthIn, it.netHeightIn, NetSize.REGULATION.postIn) }?.takeIf { it.valid }
             ?: NetSize.REGULATION
 
+    /** Accuracy against the session's target, or null when no target was picked. */
+    fun targetAccuracy(s: ShootingSession, shots: List<ShotRecord>): com.slapshot.app.stats.TargetAccuracy.Result? =
+        com.slapshot.app.stats.Target.of(s.target)?.let { com.slapshot.app.stats.TargetAccuracy.session(shots, it, netSize(s)) }
+
     suspend fun shots(sessionId: Long): List<ShotRecord> = db.shootingDao().shotsFor(sessionId)
     fun shotsForPlayer(playerId: Long): Flow<List<ShotRecord>> = db.shootingDao().observeShotsForPlayer(playerId)
 
@@ -60,6 +64,8 @@ class Repository(private val db: AppDatabase) {
         tracked: Boolean = false,
         detector: String = SHOOTING_DETECTOR,
         now: Long = System.currentTimeMillis(),
+        shotType: String? = null,
+        target: String? = null,
     ): Long {
         val speeds = if (shots.isNotEmpty()) shots.mapNotNull { it.mph } else result.speeds
         fun count(vararg calls: ShotCall) = shots.count { it.call in calls }
@@ -76,6 +82,7 @@ class Repository(private val db: AppDatabase) {
                     detector = detector,
                     goals = if (tracked) count(ShotCall.GOAL) else null,
                     misses = if (tracked) count(ShotCall.MISS) else null,
+                    shotType = shotType, target = target,
                 ),
             )
             db.shootingDao().insertShots(shots.map { it.toRecord(id, player.id, now) })

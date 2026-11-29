@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.slapshot.app.ui
 
@@ -69,7 +69,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
 import com.slapshot.app.data.NetSize
+import com.slapshot.app.data.ShotType
+import com.slapshot.app.stats.Target
+import com.slapshot.app.stats.TargetAccuracy
 import com.slapshot.app.data.ShotRecord
 import com.slapshot.app.data.call
 import com.slapshot.app.data.decodePts
@@ -125,6 +131,8 @@ fun ShootingSetupScreen(prefs: Prefs, onRecord: () -> Unit, onSettings: () -> Un
     val d = distance.toDoubleOrNull()?.takeIf { it in 5.0..80.0 }
     val c = camera.toDoubleOrNull()?.takeIf { it in 0.0..40.0 }
     val tracking = prefs.trackingOn
+    var shotType by remember { mutableStateOf(prefs.lastShotType) }
+    var target by remember { mutableStateOf(prefs.lastTarget) }
     Screen("Shooting session", onBack) {
         SectionCard("What you'll get") {
             if (tracking) {
@@ -135,6 +143,22 @@ fun ShootingSetupScreen(prefs: Prefs, onRecord: () -> Unit, onSettings: () -> Un
                 Hint("Goals, misses and placement need puck tracking, which runs on a small service on your own network.")
                 TextButton(onClick = onSettings) { Text("Set up shot tracking") }
             }
+        }
+        SectionCard("What's this set for?") {
+            Hint("Shot type")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(shotType == null, { shotType = null }, { Text("Mixed") })
+                ShotType.entries.forEach { t -> FilterChip(shotType == t.name, { shotType = t.name }, { Text(t.title()) }) }
+            }
+            Hint("Target, from where you stand")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(target == null, { target = null }, { Text("No target") })
+                Target.entries.forEach { t -> FilterChip(target == t.name, { target = t.name }, { Text(t.label) }) }
+            }
+            Hint(
+                if (tracking) "Pick a target and every shot is scored on whether it went there, with corners counting for more. Aim at the same spot for the whole clip."
+                else "Scoring against a target needs shot tracking, since it uses where each puck crossed the goal line.",
+            )
         }
         SectionCard("Set up the camera") {
             listOf(
@@ -168,6 +192,8 @@ fun ShootingSetupScreen(prefs: Prefs, onRecord: () -> Unit, onSettings: () -> Un
             onClick = {
                 prefs.shootDistanceFt = d!!
                 prefs.cameraBehindFt = c!!
+                prefs.lastShotType = shotType
+                prefs.lastTarget = target
                 onRecord()
             },
             enabled = d != null && c != null, modifier = Modifier.fillMaxWidth(),
@@ -314,7 +340,7 @@ fun NetCalibrationScreen(
  * only heard have no position and are left off.
  */
 @Composable
-fun NetChart(shots: List<ShotRecord>, modifier: Modifier = Modifier, net: NetSize = NetSize.REGULATION) {
+fun NetChart(shots: List<ShotRecord>, modifier: Modifier = Modifier, net: NetSize = NetSize.REGULATION, target: TargetAccuracy.Box? = null) {
     val grid = MaterialTheme.colorScheme.outlineVariant
     val ice = MaterialTheme.colorScheme.onSurfaceVariant
     val countColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -343,6 +369,13 @@ fun NetChart(shots: List<ShotRecord>, modifier: Modifier = Modifier, net: NetSiz
         }
         val frame = Path().apply {
             moveTo(x(0.0), y(0.0)); lineTo(x(0.0), y(h)); lineTo(x(w), y(h)); lineTo(x(w), y(0.0))
+        }
+        // The target zone, unless it's the whole net.
+        if (target != null && !(target.left <= 0 && target.top <= 0 && target.right >= w && target.bottom >= h)) {
+            val tl = Offset(x(target.left), y(h - target.top))
+            val zone = androidx.compose.ui.geometry.Size(x(target.right) - tl.x, y(h - target.bottom) - tl.y)
+            drawRect(GoalColor.copy(alpha = 0.12f), tl, zone)
+            drawRect(GoalColor, tl, zone, style = Stroke(width = 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f))))
         }
         drawPath(frame, NetRed, style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
         placed.forEach { s ->
@@ -458,12 +491,14 @@ fun ShootingResultScreen(id: Long, repo: Repository, onBack: () -> Unit, onDelet
                 AppIcon(com.slapshot.app.R.drawable.ic_compare, null, size = 18.dp); Spacer(Modifier.width(8.dp)); Text("Compare with previous session")
             }
         }
+        val acc = remember(s.id, l.shots) { repo.targetAccuracy(s, l.shots) }
+        if (acc != null) TargetCard(acc, s.shotType)
         r.notes.forEach { Hint(it, color = MaterialTheme.colorScheme.tertiary) }
         if (!tracked) Hint("This session was timed from sound only. Turn on shot tracking in Settings to see goals, misses and where each shot went.")
 
         if (l.shots.any { it.netXIn != null }) {
             SectionCard("Where the shots went") {
-                NetChart(l.shots, net = NetSize(r.netWidthIn, r.netHeightIn, NetSize.REGULATION.postIn))
+                NetChart(l.shots, net = NetSize(r.netWidthIn, r.netHeightIn, NetSize.REGULATION.postIn), target = acc?.box)
                 NetChartLegend()
                 Hint("Seen from the shooter's side. Numbers count the goals in each third of the net.")
             }
@@ -513,6 +548,35 @@ fun ShootingResultScreen(id: Long, repo: Repository, onBack: () -> Unit, onDelet
             }
         }
         Hint("Measured by ${s.detector}")
+    }
+}
+
+/** How the set went against the target: on-target share, corner-weighted score, aim offset and scatter. */
+@Composable
+private fun TargetCard(acc: TargetAccuracy.Result, shotType: String?) {
+    val type = ShotType.entries.firstOrNull { it.name == shotType }?.title()
+    SectionCard("Target: ${acc.target.label}${type?.let { " · $it" } ?: ""}") {
+        if (acc.judged == 0) {
+            Hint("No shots could be placed against the target. Goals need shot tracking to know where they went in.")
+            return@SectionCard
+        }
+        val bs = acc.biasSpread
+        StatRow(
+            Triple("${acc.hitPct}%", "On target · ${acc.hits} of ${acc.judged}", GoalColor),
+            Triple("${(acc.weightedScore ?: 0.0).roundToInt()}", "Accuracy score", null),
+        )
+        if (bs != null) {
+            StatRow(
+                Triple("${bs.biasIn.roundToInt()}″", "Aim off by", null),
+                Triple("${bs.spreadIn.roundToInt()}″", "Scatter", null),
+            )
+        }
+        acc.tips.forEach { Text("• $it") }
+        Hint(
+            "In the target scores 1, in the net 0.4, off the iron 0.2, a miss 0; the average is scaled by how hard the target is (×${acc.target.difficulty})." +
+                if (bs != null) " Aim off is how far the average shot lands from the target's centre; scatter is how spread out the shots are around their own average."
+                else " Aim and scatter need at least ${TargetAccuracy.MIN_PLACED} placed shots.",
+        )
     }
 }
 
